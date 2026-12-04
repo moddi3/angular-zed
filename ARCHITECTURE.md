@@ -1,0 +1,314 @@
+# Architecture
+
+The extension runs Angular's own language server next to Zed's TypeScript server. This document explains each design choice and the limits that Zed and Angular set today.
+
+No extension code exists yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
+
+## What the extension must do
+
+The extension has to meet these requirements:
+
+- A fresh `ng new` project works with no settings and no terminal commands.
+- The extension never writes to your project and never asks you to change its dependencies.
+- The Angular language service understands the Angular version of each project it serves.
+- Language features cover `.ts` files, external templates, inline templates, and CSS, SCSS, Sass, and Less.
+- You can move between a component, its template, and its styles.
+- Plain HTML and TypeScript projects behave the same with the extension installed.
+
+[zed-angular](https://github.com/nathansbradshaw/zed-angular) 0.0.7 is the current Angular extension for Zed. Each of its 57 issues becomes a test or a documented limit. The [comparison with zed-angular](#what-changes-from-zed-angular) shows how each part of the design answers them.
+
+## The extension adds servers next to vtsls
+
+The extension adds an Angular language server, an HTML server, and a formatter that you can turn on. Zed's own TypeScript server keeps handling `.ts` files.
+
+```text
+.ts buffer       vtsls (Zed built-in, unchanged)
+                 angular-language-server     inline templates, decorator fields
+
+HTML buffer      vscode-html-language-server (Zed's HTML extension)
+                 angular-language-server     Angular projects only
+
+Angular buffer   angular-language-server
+                 angular-html-language-server  formatting off
+                 angular-oxfmt                 only when you turn it on
+```
+
+`angular-language-server` runs a small Node script, the launcher. The launcher starts `ngserver` from [`@angular/language-server`](https://www.npmjs.com/package/@angular/language-server). `ngserver` is the server that the official VS Code extension runs. It builds its own TypeScript program with the Angular compiler plugin loaded.
+
+Zed starts the server in five steps:
+
+1. You open a `.ts`, HTML, or Angular file in a trusted worktree, and Zed asks the extension for the server command.
+2. The Rust code checks the worktree root for Angular. It reads `angular.json`, `package.json`, and the lockfile. If none of them mentions Angular, the extension starts no Angular server.
+3. The Rust code installs the pinned `@angular/language-server` into the extension's work dir. It skips the install when `npm_package_installed_version` already reports the pinned version.
+4. The Rust code writes the launcher script into the work dir from an embedded copy and returns `node launcher.mjs` plus the project root.
+5. The launcher resolves `@angular/core` and `typescript` from your project and starts `ngserver` with the right arguments.
+
+## A Node launcher reads the installed versions
+
+The Rust side and the launcher each read part of the project. The WASM sandbox sees only the extension's work dir ([`wasm_host.rs` L753-L761](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension_host/src/wasm_host.rs#L753-L761)). `worktree.read_text_file` reads only files that Zed indexes ([`lsp_store.rs` L17203-L17210](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L17203-L17210)). Zed may leave a gitignored `node_modules` out of that index. The Rust side can therefore rely only on declared versions. A Node process reads the installed versions.
+
+| Fact | Who reads it | From where | What it decides |
+|---|---|---|---|
+| Is this an Angular worktree | Rust | `angular.json`, root `package.json`, lockfile | start the server or not |
+| Installed `@angular/core` version | launcher | `require.resolve` from the project root | `--angularCoreVersion` |
+| Installed `typescript` version | launcher | `require.resolve` from the project root | project TypeScript or the bundled 6.0.3 |
+| Installed `@angular/language-service` | launcher | `require.resolve` from the project root | project copy or the bundled one |
+| Which tsconfig owns a file | `ngserver` | its own project service | which template features to check |
+
+The Rust side holds three fields:
+
+```rust
+struct AngularWorktree {
+	root: PathBuf,
+	work_dir: PathBuf,
+	settings: AngularSettings, // from lsp.angular-language-server
+}
+```
+
+The launcher turns that into a plan and logs it to the server log before `ngserver` starts:
+
+```ts
+type LaunchPlan = {
+	angularCore: { version: string; path: string } | null;
+	typescript: { version: string; from: "project" | "bundled" };
+	languageService: { version: string; from: "project" | "bundled" };
+	ngserverArgs: string[];
+};
+```
+
+Reading the three `package.json` files directly took 0.1 to 0.26 ms in Node, against a 50 ms budget. That test did not time `require.resolve` or Zed's WASM host.
+
+The first plan for this split also carried the package manager, the workspace kind, `inlineStyleLanguage`, and the list of tsconfig files. Nothing can use them. Node resolution already handles npm and pnpm layouts. `ngserver` finds tsconfig files itself. Zed always injects CSS into inline styles, so `inlineStyleLanguage` has no effect on highlighting.
+
+When the launcher cannot start `ngserver`, it answers `initialize` itself and sends one `window/showMessage` that says what to fix. `ngserver` itself prints a stack trace when it cannot resolve TypeScript or the language service ([`banner.ts` L28-L37](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/banner.ts#L28-L37)). zed-angular users hit that crash in [#14](https://github.com/nathansbradshaw/zed-angular/issues/14) and [#92](https://github.com/nathansbradshaw/zed-angular/issues/92).
+
+## One language server release serves every project
+
+The extension installs one `@angular/language-server` release, currently 22.3.2, and uses it for every project. The server comes with `@angular/language-service` and TypeScript 6.0.3 as dependencies.
+
+The language service ships its own copy of the Angular compiler. It never loads your project's `@angular/compiler`. It reads `@angular/core` from each tsconfig's directory and turns template features on or off by that version ([`language_service.ts` L1001-L1007](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/language_service.ts#L1001-L1007)). Control flow blocks need 17.0, `@let` needs 18.1, and default `strictTemplates` needs 22. One server can therefore serve projects on different Angular versions in one monorepo.
+
+The VS Code extension makes the same choice. It probes only its own install directory for TypeScript and the language service ([`client.ts` L441](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/client/src/client.ts#L441), [L518](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/client/src/client.ts#L518)).
+
+The extension differs from VS Code in one respect. It passes your project first in both probe lists, and its own work dir second. The extension uses your project's `typescript` and `@angular/language-service` when they are installed. `ngserver` accepts TypeScript 5.0 or later and language service 15.0 or later ([`version_provider.ts` L15-L16](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/version_provider.ts#L15-L16)). TypeScript 7 has no `tsserverlibrary`. In testing, `ngserver` skipped a TypeScript 7 project and loaded the bundled 6.0.3.
+
+`ngserver` 22.3.2 gave correct answers on an Angular 21 project with its TypeScript 5.9.3. It was as fast as `ngserver` 21.2.27 and used 29 MB less memory. The [measurements](#the-chosen-design-starts-in-13-s-on-a-new-project) section has the numbers. Angular 17 to 20 projects are untested.
+
+## Templates work in both Angular and HTML buffers
+
+### Template files keep their names
+
+Zed picks a file's language by the longest matching file suffix ([`available_languages.rs` L241-L330](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/available_languages.rs#L241-L330)). Suffixes take no globs. The `Angular` language claims `component.html` and `ng.html`. A bare `html` suffix would tie with the `HTML` language on every `.html` file, and registration order would pick the winner.
+
+Since Angular CLI 20, `ng new` names templates `app.html`. Those files open as `HTML`. The extension still serves them, because `angular-language-server` also attaches to HTML buffers in Angular worktrees.
+
+| | Angular buffer | HTML buffer |
+|---|---|---|
+| Files | `*.component.html`, `*.ng.html`, and files you map with `file_types` | every other `.html`, including `app.html` |
+| Highlighting | tree-sitter-angular | HTML grammar |
+| Angular diagnostics, completion, hover, definition | `ngserver` | `ngserver`, in Angular worktrees |
+| HTML completion and CSS in `style=""` | `angular-html-language-server` | Zed's HTML extension |
+| Emmet | the Emmet extension, which already lists `Angular` | the Emmet extension |
+| Tailwind | needs a setting | works |
+| Formatting | needs a setting | Zed's default for HTML |
+
+To get Angular highlighting in a file such as `app.html`, map it to `Angular` with Zed's `file_types` setting.
+
+### Every template reaches the server as `html`
+
+`ngserver` loads the project of an external template only when the client sends language id `html` ([`session.ts` L630](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L630)). It then looks for a `.ts` file with the same base name ([`session.ts` L850-L852](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L850-L852)). zed-angular sends `angular`, so go-to-definition returns nothing until you open the component ([#89](https://github.com/nathansbradshaw/zed-angular/issues/89)).
+
+The extension maps both `Angular` and `HTML` to language id `html`. A test opened only a template that shares its component's base name. `ngserver` 21 and 22 both returned diagnostics, definitions, and hovers in about 1 s. The same test with id `angular` got nothing from `ngserver` 21. `ngserver` 22 answered definition and hover but never published diagnostics.
+
+Some templates have a base name that differs from their component, such as `profile-card.view.html` next to `profile-card.ts`. Such a template gets nothing until some `.ts` file of the same project is open. Every configuration tested has the same gap. The fix belongs in `ngserver`, which could find the component through its `templateUrl`.
+
+### Highlighting comes from tree-sitter-angular
+
+[tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) is the only Angular grammar in use. Neovim uses it, and an open Helix pull request adds it. The extension pins a fork of its latest commit, `38a8014`, and sends each fix upstream.
+
+The extension needs the fork because upstream has merged nothing since May 2026. Its latest commit parses 31 of 48 valid templates without errors. zed-angular's pinned commit parses 28. The failures include `typeof`, `@for` with a computed `track`, `item.path!`, `?.[`, `++`, `@boundary`, and a bare `&` in text ([#55](https://github.com/nathansbradshaw/zed-angular/issues/55)).
+
+Upstream's query files use Neovim-only features, so the extension writes its own queries for Zed's capture names. zed-angular's queries color every dashed tag as a type ([#76](https://github.com/nathansbradshaw/zed-angular/issues/76)) and color `*` in `a * b` as a binding. The new queries come with query tests.
+
+`ngserver` provides no semantic tokens ([`initialization.ts` L19-L63](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/initialization.ts#L19-L63)). All template highlighting comes from the grammar.
+
+### Inline templates get Angular features without HTML completion
+
+Zed's TypeScript grammar already injects the language named `Angular` into `@Component({ template })` and CSS into `styles` ([`injections.scm` L113-L162](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/grammars/src/typescript/injections.scm#L113-L162)). Naming the language `Angular` is all the extension does for inline highlighting.
+
+`angular-language-server` attaches to TypeScript buffers. It gives Angular diagnostics, completion, hover, and definition inside inline templates. It also answers CSS completion and hover inside `styles`. Angular's hover returns nothing outside templates and decorator fields ([`language_service.ts` L319-L330](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/language_service.ts#L319-L330)). It therefore should not repeat vtsls's hover in plain TypeScript code ([#26](https://github.com/nathansbradshaw/zed-angular/issues/26)). A test run in Zed still has to confirm the single hover.
+
+Inline templates get no HTML completion, Emmet, or Tailwind. Zed starts no language server for an injected region. The pull request that added it ([zed#46870](https://github.com/zed-industries/zed/pull/46870)) closed without merging.
+
+## Existing extensions handle stylesheets
+
+Zed has CSS built in. The `scss` extension covers SCSS and indented Sass, and the `less` extension covers Less. Their grammars parse `:host`, `:host-context()`, and `::ng-deep` with no errors. So does the CSS grammar version that Neovim pins. The extension does not depend on the two third-party extensions. Install them if your project uses those languages.
+
+## Formatting starts only after you pick a formatter
+
+The extension turns on no formatter by default. With `formatter: "auto"`, Zed uses Prettier only for languages with `prettier.allowed: true` ([`lsp_store.rs` L1852-L1860](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L1852-L1860)). Zed's defaults set it for Vue, Svelte, and Astro. `Angular` has no entry, and an extension cannot add one. [zed#67867](https://github.com/zed-industries/zed/discussions/67867) asks Zed to let extensions set defaults for their own languages.
+
+You can pick one of two formatters.
+
+**Prettier.** The `Angular` language sets `prettier_parser_name = "angular"`. You turn it on with `prettier.allowed: true` for `Angular`. Prettier 3.10.2 changes the meaning of `(click)="--count"` ([prettier#20688](https://github.com/prettier/prettier/issues/20688)). Fixes are open in [angular-estree-parser#430](https://github.com/prettier/angular-estree-parser/pull/430) and [prettier#20689](https://github.com/prettier/prettier/pull/20689).
+
+**oxfmt.** oxfmt 0.81.0 has a native Angular formatter. The test corpus had 3,114 files from 48 test templates, `ng new`, and angular/components. oxfmt changed the meaning of no template. Prettier changed the meaning of three. Both tools rewrote `style` and `allow` values in the same 9 files. oxfmt matched Prettier's output byte for byte on 3,044 of 3,102 files.
+
+oxfmt picks its Angular formatter only for files named `*.component.html` ([`support.rs` L384](https://github.com/oxc-project/oxc/blob/96759423bd39a7be38d74ed3549c1b840d0199c9/apps/oxfmt/src/core/support.rs#L384)). On angular/components, the plain HTML formatter refused 14 valid templates. It also lowercased a `maxLength` attribute, which can bind a different directive input.
+
+The extension therefore runs its own oxfmt as `angular-oxfmt`. It generates a config in its work dir that copies your project's options and adds one association, `**/*.html` to `angular-html`. It passes that file as `fmt.configPath`. The extension writes nothing to your project. Formatting one template takes under 1.3 ms at p95.
+
+The extension declares the server with `opt_in_languages = ["Angular"]` ([`extension_manifest.rs` L261-L264](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension/src/extension_manifest.rs#L261-L264), Zed 1.31.0 and later). Zed starts it only when you list `angular-oxfmt` in `language_servers` for `Angular`. Put it first in that list. Zed's `"auto"` formatter should then pick it ahead of the oxc extension's oxfmt.
+
+The generated config has four limits:
+
+- Your project's `ignorePatterns` do not apply. `.prettierignore` and `.editorconfig` still do.
+- Nested configs become overrides of the root config, so root options leak into nested folders.
+- Relative globs inside a JavaScript or TypeScript config do not apply.
+- Edits to your config apply after a server restart.
+
+The extension returns the same `fmt.configPath` from both its initialization options and its workspace configuration. Zed sends the workspace configuration right after start, and an empty one erases the path ([`lsp_store.rs` L680-L708](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L680-L708)). [oxc#30810](https://github.com/oxc-project/oxc/issues/30810) asks oxfmt to accept editor associations without replacing the project config. That change would remove all four limits.
+
+`angular-html-language-server` starts with `provideFormatter: false`, so it never competes with either formatter.
+
+## The oxc extension handles linting
+
+The extension adds no linter. The oxc extension already runs oxlint on `.ts` files. oxlint ran three `@angular-eslint` rules as JavaScript plugins and caught all three planted mistakes. oxlint cannot lint templates, because its plugins cannot use the Angular template parser yet. Template errors come from `ngserver`.
+
+## Navigation runs through definitions
+
+`ngserver` resolves definitions from a template to the component class and its members, and to pipes and directives. The language service also treats `templateUrl` and `styleUrls` strings as definitions ([`definitions.ts` L74-L82](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/definitions.ts#L74-L82)). A test run in Zed still has to confirm these definitions.
+
+Zed sends rename to the first capable server in your `language_servers` order ([`project.rs` L4874-L4919](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/project.rs#L4874-L4919)). If vtsls comes first, a rename in a `.ts` file skips templates ([#19](https://github.com/nathansbradshaw/zed-angular/issues/19)). `ngserver` uses Angular's rename, which also covers templates. It turns rename off in projects that do not use strict templates. An extension cannot set the default order.
+
+Zed gives extensions no commands and no way to send custom LSP requests ([zed#18043](https://github.com/zed-industries/zed/issues/18043)). `ngserver` serves "go to component", "go to template", and "view type-check block" only as custom requests. A later version of the launcher could relay messages to `ngserver` and offer these as code actions. Each action would run through `workspace/executeCommand` and open the file with `window/showDocument`. Both are standard requests that Zed supports. The same relay could turn `angular/projectLoadingStart` into a `$/progress` indicator ([#2](https://github.com/nathansbradshaw/zed-angular/issues/2)). The relay waits for a latency measurement.
+
+## Why Angular does not run inside vtsls
+
+Vue, Svelte, and Astro load a TypeScript plugin into vtsls. Angular's language service can run the same way. A prototype of that design ran against the standalone `ngserver` design on three projects.
+
+The plugin design did worse in four ways:
+
+- It cannot serve a template before a `.ts` file opens. tsserver has nothing like `ngserver`'s search for the component that owns a template.
+- On angular/components, opening the template first doubled tsserver's CPU time. It also added 1.3 GB of memory, compared with opening the `.ts` file first.
+- It returned no template completions at all without `configNamespace: "typescript"`.
+- vtsls on TypeScript 7 cannot load the Angular plugin, because TypeScript 7 has no plugin API.
+
+Its one advantage is memory when a `.ts` file opens first. It then saves 160 to 310 MB, the cost of the second TypeScript program in the standalone design. That saving does not justify a fork of vtsls or `@angular/language-service`.
+
+## The chosen design starts in 1.3 s on a new project
+
+All numbers come from a benchmark client kept outside this repo. The client sends Zed's initialization options and language ids. It does not run Zed itself.
+
+- Machine: Apple M1, 8 cores, 16 GB, macOS, Node 26.14.0. Desktop apps kept the load average between 1.7 and 4.2, so the client alternated the two designs run by run.
+- Servers: `@angular/language-server` 22.3.2 and 21.2.27, `@vtsls/language-server` 0.3.0.
+- Projects: `ng new` 22 on TypeScript 6.0.3, `ng new` 21 on TypeScript 5.9.3, and [angular/components](https://github.com/angular/components) at `5f192ec`.
+- Checks: the client checked every completion, hover, and definition response for the right content. The 50 timed runs of the main comparison sent 18,000 requests and got 0 errors.
+
+Results for the chosen design, with the median and the range across runs:
+
+| Project | Runs | First template diagnostic | Memory after load | Completion p95 after an edit |
+|---|---|---|---|---|
+| `ng new` 22 | 10 | 1.27 s (1.24 to 1.35) | 924 MB | 14.7 ms |
+| `ng new` 21 | 10 | 1.42 s (1.39 to 1.64) | 935 MB | 15.4 ms |
+| `ng new` 21, `ngserver` 22.3.2 | 4 | 1.33 s (1.28 to 1.38) | 906 MB | 15.3 ms |
+| angular/components | 5 | 3.76 s (3.71 to 4.10) | 1,467 MB | 146 ms |
+
+"First template diagnostic" counts from process start until the server reports a planted error in an external template. It uses the runs that opened the template first. Those are half of each `ng new` set and 3 of the 5 angular/components runs. "Memory" is the macOS footprint of every server process together, including vtsls and its tsserver processes. `ngserver` itself took 378 MB on `ng new` 22 and 792 MB on angular/components.
+
+A CPU profile of `ngserver` on angular/components shows what bounds startup. Of 8.4 s of busy time, TypeScript took 3.9 s and the Angular compiler and language service took 2.5 s. Both run on one thread. The standalone design reached the first template diagnostic sooner because vtsls builds its program on another core at the same time.
+
+Latency after an edit grows with project size. On `ng new`, completion, hover, and definition answered in 9 to 16 ms at p50. On angular/components, they took 105 to 122 ms. Both designs run the same language service code and measured the same.
+
+The benchmark has not covered these cases yet:
+
+- VS Code's Angular extension on the same projects.
+- Cold install time and a cold disk cache. One early run on angular/components took 32 s to the first diagnostic.
+- Nx workspaces, monorepos with nested apps, and Yarn Plug'n'Play.
+
+## Zed, Angular, and oxfmt set some limits
+
+Each of these limits comes from outside the extension. Most rows link the source line and any filed upstream request.
+
+| Limit | Effect | Cause | Upstream |
+|---|---|---|---|
+| No globs in language suffixes | `app.html` gets HTML highlighting unless you set `file_types` | [`available_languages.rs`](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/available_languages.rs#L241-L330) | none filed |
+| Tailwind attaches to a fixed list of languages | Tailwind needs a setting in `Angular` buffers | [`lib.rs` L261-L282](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/languages/src/lib.rs#L261-L282) | [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
+| Prettier needs `prettier.allowed` | Prettier needs a setting in `Angular` buffers | [`lsp_store.rs` L1852-L1860](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L1852-L1860) | [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
+| No language server in injected regions | no HTML, Emmet, or Tailwind completion in inline templates | [zed#46870](https://github.com/zed-industries/zed/pull/46870) closed | none open |
+| Inline styles are always CSS | SCSS in `styles` highlights as CSS | [`injections.scm` L162](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/grammars/src/typescript/injections.scm#L162) | [zed#8795](https://github.com/zed-industries/zed/issues/8795) |
+| No extension commands or custom requests | no "go to component", "go to template", or progress for project loading | [`lsp.rs` L569-L577](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/lsp/src/lsp.rs#L569-L577) | [zed#18043](https://github.com/zed-industries/zed/issues/18043) |
+| Rename goes to one server | a rename can skip templates, depending on your server order | [`project.rs` L4874-L4919](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/project.rs#L4874-L4919) | [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
+| Template lookup needs a same-named `.ts` | a differently named template waits for a `.ts` file to open | [`session.ts` L850-L852](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L850-L852) | not filed yet |
+| Two TypeScript programs per project | `ngserver` adds about 380 MB on `ng new` | `ngserver` builds its own program | none |
+| TypeScript 7 has no JavaScript API | projects on TypeScript 7 get the bundled 6.0.3 | Angular 22 requires TypeScript `>=6.0 <6.1` | Angular's TypeScript 7 work is a closed prototype |
+| oxfmt routes by file name | `angular-oxfmt` needs a generated config | [`support.rs` L384](https://github.com/oxc-project/oxc/blob/96759423bd39a7be38d74ed3549c1b840d0199c9/apps/oxfmt/src/core/support.rs#L384) | [oxc#30810](https://github.com/oxc-project/oxc/issues/30810) |
+| Servers wait for worktree trust | each new project needs one trust click | [`lsp_store.rs` L525-L545](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L525-L545) | by design |
+
+## What changes from zed-angular
+
+zed-angular got several parts right, and the extension keeps them:
+
+- tree-sitter-angular as the template grammar.
+- `ngserver` started with `--stdio` and comma-joined probe lists.
+- The `max_ts_server_memory` setting, passed to Node as `--max-old-space-size` ([#64](https://github.com/nathansbradshaw/zed-angular/issues/64)).
+- Completion labels colored by kind, and indent rules for control flow blocks.
+- Ideas from its forks and pull requests. These include an HTML server for the `Angular` language, an install that checks the installed version first, and a Tailwind opt-in for string scopes.
+
+The rest changes:
+
+| zed-angular 0.0.7 | Issues | This design |
+|---|---|---|
+| Runs the server from the project's `node_modules`, where `ng new` never installs it | [#97](https://github.com/nathansbradshaw/zed-angular/issues/97), [#98](https://github.com/nathansbradshaw/zed-angular/issues/98), [#99](https://github.com/nathansbradshaw/zed-angular/issues/99) | installs the server into the extension's work dir |
+| Older releases pinned a server without telling it the project's Angular version | [#22](https://github.com/nathansbradshaw/zed-angular/issues/22), [#43](https://github.com/nathansbradshaw/zed-angular/issues/43), [#61](https://github.com/nathansbradshaw/zed-angular/issues/61) | latest server, version checks for each project, and `--angularCoreVersion` |
+| Prints a Node stack trace when setup fails | [#14](https://github.com/nathansbradshaw/zed-angular/issues/14), [#92](https://github.com/nathansbradshaw/zed-angular/issues/92), [#99](https://github.com/nathansbradshaw/zed-angular/issues/99) | the launcher shows one message |
+| Sends language id `angular` for templates | [#89](https://github.com/nathansbradshaw/zed-angular/issues/89) | sends `html` |
+| Matches only `component.html` and `ng.html` | [#77](https://github.com/nathansbradshaw/zed-angular/issues/77), [#86](https://github.com/nathansbradshaw/zed-angular/issues/86) | also serves templates opened as `HTML` |
+| Loses HTML completion and Emmet in templates | [#33](https://github.com/nathansbradshaw/zed-angular/issues/33), [#73](https://github.com/nathansbradshaw/zed-angular/issues/73) | runs its own HTML server for `Angular` |
+| Opts Tailwind out of every template scope | [#32](https://github.com/nathansbradshaw/zed-angular/issues/32), [#87](https://github.com/nathansbradshaw/zed-angular/issues/87) | opts Tailwind into string scopes |
+| Registers the server for every TypeScript and HTML buffer | [#10](https://github.com/nathansbradshaw/zed-angular/issues/10), [#26](https://github.com/nathansbradshaw/zed-angular/issues/26) | starts it only in Angular worktrees |
+| Ignores renamed settings keys without a warning | [#69](https://github.com/nathansbradshaw/zed-angular/issues/69) | warns about unknown keys |
+| CI checks only formatting and the build | [#47](https://github.com/nathansbradshaw/zed-angular/issues/47), [#95](https://github.com/nathansbradshaw/zed-angular/issues/95) | query tests, an LSP test client, and a test run in Zed |
+
+## Every building block has a decision
+
+Each row gives the decision and its evidence.
+
+| Building block | Decision | Evidence |
+|---|---|---|
+| `zed_extension_api` 0.7.0 | adopt | Stable and Preview accept 0.7.0 at most ([`wit.rs` L60-L70](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension_host/src/wasm_host/wit.rs#L60-L70)) |
+| `ngserver` from `@angular/language-server` | adopt | the only server for external templates, and the one VS Code runs |
+| One latest server for every project | adopt | the language service checks the Angular version of each project. Measured on Angular 21 and 22 |
+| Server and TypeScript 6.0.3 in the work dir | adopt | `npm_install_package` installs only into the work dir ([`since_v0_8_0.rs` L783-L840](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension_host/src/wasm_host/wit/since_v0_8_0.rs#L783-L840)) |
+| Project first, work dir second in probe lists | adopt | starts with TypeScript 7 projects in testing |
+| Node launcher for version detection and errors | adopt | the WASM side cannot rely on `node_modules`. Reading the version files took 0.1 to 0.26 ms |
+| Language id `html` for every template | adopt | the #89 tests above |
+| `ngserver` 21 as a fallback server | defer | `ngserver` 22 served an Angular 21 project correctly in 4 runs |
+| Angular plugin inside vtsls | reject | cannot serve a template before a `.ts` file opens. Uses up to 1.0 GB more than the chosen design |
+| Relay for custom requests | defer | needs a latency measurement first |
+| `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
+| tree-sitter-angular, forked at `38a8014` | adopt | 31 of 48 valid templates parse cleanly. Upstream has merged nothing since May 2026 |
+| New highlight queries with tests | adopt | zed-angular's queries mislabel tags and operators |
+| Zed's built-in inline template injection | adopt | no injection work needed |
+| Claiming all `.html` files | reject | takes over plain HTML projects |
+| Own copy of `vscode-html-language-server` for `Angular` | adopt | extension servers cannot attach to another extension's language from settings |
+| CSS, SCSS, Sass, and Less from existing extensions | adopt | 0 parse errors on Angular selectors |
+| Prettier with the `angular` parser | adopt, behind your setting | formats all 48 test templates. Bug [prettier#20688](https://github.com/prettier/prettier/issues/20688) is open |
+| `angular-oxfmt` | adopt, opt-in | changed the meaning of no template in 3,114 files. Waits for oxfmt fixes after 0.81.0 to ship |
+| oxlint for templates | reject | its plugins cannot use the Angular template parser |
+| Own Angular parser or language server in Rust | reject | the gaps are grammar rules. Template semantics stay in the Angular language service |
+| Biome or Volar for Angular templates | reject | Biome has no Angular support in a release. The Volar Angular project stopped in 2023 |
+| TypeScript 7 as the server's TypeScript | reject for now | it has no `tsserverlibrary`, and Angular 22 requires TypeScript `>=6.0 <6.1` |
+
+## A test run in Zed must answer these questions
+
+The benchmark client has not run Zed itself. A scripted test run in Zed has to answer these questions:
+
+- What does Zed show when the extension declines to start a server in a non-Angular worktree?
+- Do `ngserver` and an HTML server list the same HTML elements twice in a template? Setting `html.suggest.html5: false` on `angular-html-language-server` could remove the copies.
+- Does vtsls or `ngserver` come first for rename by default?
+- Does Tailwind complete classes inside inline templates once string scopes opt in?
+- Does Zed send `workspace/didChangeWatchedFiles`? `ngserver` starts faster with `--useClientSideFileWatcher`, but only when the editor sends these events.
+- Which `file_types` globs does Zed accept for templates such as `src/app/**/*.html`?
+- Does Zed's `"auto"` formatter pick `angular-oxfmt` over the oxc extension's oxfmt when you list it first?
+- Does a system Node older than 22.22.3, which Zed accepts, start `ngserver` 22? The server's `engines` field excludes it.
