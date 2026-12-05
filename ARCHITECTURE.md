@@ -2,7 +2,7 @@
 
 The extension runs Angular's own language server next to Zed's TypeScript server. This document explains each design choice and the limits that Zed and Angular set today.
 
-No extension code exists yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
+The repo has the launcher and its tests. The Rust extension does not exist yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
 
 ## What the extension must do
 
