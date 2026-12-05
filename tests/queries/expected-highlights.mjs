@@ -93,6 +93,7 @@ export default [
 	{ fixture: "typeof-void-in-exp.html", text: "instanceof", capture: "keyword" },
 	{ fixture: "increment-decrement.html", in: "count++", text: "++", capture: "operator" },
 	{ fixture: "increment-decrement.html", in: "--count", text: "--", capture: "operator" },
+	{ fixture: "increment-decrement.html", in: "select(i++, --j)", text: ["++", "--"], capture: "operator" },
 	{ fixture: "issue-74-indentation.html", in: "item.path!)", text: "!", capture: "operator" },
 	{ fixture: "issue-74-indentation.html", in: "item.path!)", text: "path", capture: "property" },
 	{ fixture: "safe-navigation.html", in: "items?.[0]", text: "?.", capture: "punctuation.delimiter" },
