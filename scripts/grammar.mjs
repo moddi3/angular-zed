@@ -6,7 +6,7 @@ const root = join(import.meta.dirname, "..");
 const cache = join(root, ".cache", "grammars");
 const cli = join(root, "node_modules", ".bin", "tree-sitter");
 
-export function pinnedGrammar() {
+function pinnedGrammar() {
 	const manifest = readFileSync(join(root, "extension.toml"), "utf8");
 	const section = manifest.split("[grammars.angular]")[1].split("\n[")[0];
 	const field = (name) => new RegExp(`^${name} = "(.+)"$`, "m").exec(section)[1];
@@ -23,7 +23,7 @@ function buildOnce(output, build) {
 	return output;
 }
 
-export function grammarSource() {
+function grammarSource() {
 	const { repository, rev } = pinnedGrammar();
 	return buildOnce(join(cache, `angular-${rev}`), (dir) => {
 		mkdirSync(dir);
@@ -39,7 +39,7 @@ export function grammarLibrary() {
 	return buildOnce(`${source}.so`, (lib) => execFileSync(cli, ["build", "-o", lib, source], { stdio: ["ignore", "ignore", "pipe"] }));
 }
 
-export function grammarWasm() {
+function grammarWasm() {
 	const source = grammarSource();
 	return buildOnce(`${source}.wasm`, (wasm) => execFileSync(cli, ["build", "--wasm", "-o", wasm, source], { stdio: ["ignore", "ignore", "pipe"] }));
 }

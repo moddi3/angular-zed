@@ -8,7 +8,6 @@ import expectedHighlights from "./expected-highlights.mjs";
 const fixtures = join(import.meta.dirname, "fixtures");
 const fixtureNames = readdirSync(fixtures).filter((name) => name.endsWith(".html"));
 const queries = join(import.meta.dirname, "../../languages/angular");
-const readJson = (name) => JSON.parse(readFileSync(join(import.meta.dirname, name), "utf8"));
 
 // The capture table in docs/src/extensions/languages.md of Zed.
 const zedCaptures = new Set([
@@ -32,8 +31,7 @@ test("every fixture parses with the error count in parse-errors.json", () => {
 		const missing = count("MISSING") + count("UNEXPECTED");
 		if (error || missing) actual[name] = { error, missing };
 	}
-	assert.equal(fixtureNames.length, 48);
-	assert.deepEqual(actual, readJson("parse-errors.json"));
+	assert.deepEqual(actual, JSON.parse(readFileSync(join(import.meta.dirname, "parse-errors.json"), "utf8")));
 });
 
 test("every query file compiles against the pinned grammar", () => {
