@@ -52,20 +52,22 @@ test("highlights.scm uses only capture names that Zed themes style", () => {
 });
 
 const highlightsByFixture = new Map();
-for (const [fixture, text, capture] of expectedHighlights) {
-	test(`${fixture}: ${text} is ${capture ?? "plain"}`, () => {
+for (const { fixture, in: context, text, capture } of expectedHighlights) {
+	const parts = [text].flat();
+	const within = context ?? parts.join("");
+	test(`${fixture}: ${parts.join(" ")}${context ? ` in ${context}` : ""} is ${capture ?? "plain"}`, () => {
 		if (!highlightsByFixture.has(fixture)) highlightsByFixture.set(fixture, zedHighlights(join(fixtures, fixture)));
 		const { source, highlights } = highlightsByFixture.get(fixture);
-		const parts = text.includes("«") ? text.split(/[«»]/) : ["", text];
-		let offset = source.indexOf(parts.join(""));
-		assert.notEqual(offset, -1, `${fixture} does not contain ${parts.join("")}`);
-		parts.forEach((part, index) => {
+		let offset = source.indexOf(within);
+		assert.notEqual(offset, -1, `${fixture} does not contain ${within}`);
+		const end = offset + Buffer.byteLength(within);
+		for (const part of parts) {
+			offset = source.indexOf(part, offset);
 			const length = Buffer.byteLength(part);
-			if (index % 2 === 1) {
-				const actual = [...new Set(highlights.slice(offset, offset + length))];
-				assert.deepEqual(actual, [capture], `${part} is ${actual.join(" + ")}`);
-			}
+			assert.ok(offset !== -1 && offset + length <= end, `${within} does not contain ${part}`);
+			const actual = [...new Set(highlights.slice(offset, offset + length))];
+			assert.deepEqual(actual, [capture], `${part} is ${actual.join(" + ")}`);
 			offset += length;
-		});
+		}
 	});
 }
