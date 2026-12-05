@@ -90,20 +90,20 @@ export function planLaunch(projectRoot, workDir, extraArgs = []) {
 	};
 }
 
-function serveRefusal(message) {
+function serveWithoutNgserver(message) {
 	const send = (payload) => {
 		const body = JSON.stringify({ jsonrpc: "2.0", ...payload });
 		process.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
 	};
 	const handle = ({ id, method }) => {
 		if (id === undefined) {
-			if (method === "initialized") send({ method: "window/showMessage", params: { type: 1, message } });
+			if (method === "initialized" && message) send({ method: "window/showMessage", params: { type: 1, message } });
 			if (method === "exit") process.exit(0);
 			return;
 		}
 		if (method === "initialize") send({ id, result: { capabilities: {} } });
 		else if (method === "shutdown") send({ id, result: null });
-		else send({ id, error: { code: -32601, message } });
+		else send({ id, error: { code: -32601, message: message ?? `Unhandled method ${method}` } });
 	};
 	let buffer = Buffer.alloc(0);
 	process.stdin.on("data", (chunk) => {
@@ -123,15 +123,19 @@ function serveRefusal(message) {
 }
 
 async function main([projectRoot, workDir, ...extraArgs]) {
+	if (projectRoot === "--idle") {
+		serveWithoutNgserver();
+		return;
+	}
 	if (!projectRoot || !workDir) {
-		process.stderr.write("[angular-zed] usage: node launcher.mjs <projectRoot> <workDir> [ngserver args...]\n");
+		process.stderr.write("[angular-zed] usage: node launcher.mjs <projectRoot> <workDir> [ngserver args...] | --idle\n");
 		process.exitCode = 2;
 		return;
 	}
 	const outcome = planLaunch(resolve(projectRoot), resolve(workDir), extraArgs);
 	if (outcome.kind === "refuse") {
 		process.stderr.write(`[angular-zed] ${outcome.message}\n`);
-		serveRefusal(outcome.message);
+		serveWithoutNgserver(outcome.message);
 		return;
 	}
 	process.stderr.write(`[angular-zed] launch plan: ${JSON.stringify(outcome.plan)}\n`);
