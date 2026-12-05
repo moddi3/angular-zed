@@ -118,9 +118,9 @@ Some templates have a base name that differs from their component, such as `prof
 
 ### Highlighting comes from tree-sitter-angular
 
-[tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) is the only Angular grammar in use. Neovim uses it, and an open Helix pull request adds it. The extension pins a [fork](https://github.com/moddi3/tree-sitter-angular/tree/angular-zed) that adds 20 fixes to its latest commit, `38a8014`. Each fix sits on its own branch from `38a8014`, so it can go upstream as a separate pull request.
+[tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) is the only Angular grammar in use. Neovim uses it, and an open Helix pull request adds it. The extension pins a [fork](https://github.com/moddi3/tree-sitter-angular/tree/angular-zed) that adds 21 fixes to its latest commit, `38a8014`. Each fix sits on its own branch from `38a8014`, so it can go upstream as a separate pull request.
 
-The extension needs the fork because upstream has merged nothing since May 2026. Upstream's latest commit parses 32 of the 53 valid test templates without errors, and the fork parses all 53. The fixes cover `typeof`, `void`, `instanceof`, unary `+` and `-`, `++` and `--`, `item.path!`, `?.[`, `?.()`, and tagged templates. They nest binary operators the way Angular does, accept any expression as a call argument or array element, and parse `//` comments in bindings and interpolations. They also cover `@for` with a computed `track`, `@default never`, `hydrate` triggers, `@boundary`, `@content`, animation bindings, `then` in `*ngIf`, and a lone `&` or `@` in text ([#55](https://github.com/nathansbradshaw/zed-angular/issues/55)).
+The extension needs the fork because upstream has merged nothing since May 2026. Upstream's latest commit parses 33 of the 54 valid test templates without errors, and the fork parses all 54. The fixes cover `typeof`, `void`, `instanceof`, unary `+` and `-`, `++` and `--`, `item.path!`, `?.[`, `?.()`, and tagged templates. They nest binary operators the way Angular does, accept any expression as a call argument or array element, and parse `//` comments in bindings and interpolations. They also cover `@for` with a computed `track`, `@default never`, `hydrate` triggers, `@boundary`, `@content`, animation bindings, `then` in `*ngIf`, comments between attributes, and a lone `&` or `@` in text ([#55](https://github.com/nathansbradshaw/zed-angular/issues/55)).
 
 Two known gaps remain in the fork. A binding value in single quotes, such as `[title]='a'`, does not parse. A pipe binds to its nearest operand, so `total / count | number` nests as `total / (count | number)`.
 
@@ -313,7 +313,7 @@ Each row gives the decision and its evidence.
 | Angular plugin inside vtsls | reject | cannot serve a template before a `.ts` file opens. Uses up to 1.0 GB more than the chosen design |
 | Relay for custom requests | defer | needs a latency measurement first |
 | `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
-| tree-sitter-angular, forked at `38a8014` | adopt | the fork parses all 53 valid test templates, and upstream parses 32. Upstream has merged nothing since May 2026 |
+| tree-sitter-angular, forked at `38a8014` | adopt | the fork parses all 54 valid test templates, and upstream parses 33. Upstream has merged nothing since May 2026 |
 | New highlight queries with tests | adopt | zed-angular's queries mislabel tags and operators |
 | `-` in `completion_query_characters` | adopt | Zed's HTML extension lists it. Without it, typing `bg-` in a test run gave an unfiltered Tailwind list |
 | Zed's built-in inline template injection | adopt | no injection work needed |
