@@ -134,4 +134,6 @@ export default [
 	{ fixture: "start-tag-comments.html", text: "/* saves the form */", capture: "comment" },
 	{ fixture: "start-tag-comments.html", in: "[value]", text: "value", capture: "attribute" },
 	{ fixture: "start-tag-comments.html", in: "type=", text: "type", capture: "attribute" },
+	{ fixture: "switch-value-expression.html", in: "count + 1", text: "+", capture: "operator" },
+	{ fixture: "switch-value-expression.html", text: "@case", capture: "keyword" },
 ];
