@@ -2,7 +2,7 @@
 
 The extension runs Angular's own language server next to Zed's TypeScript server. This document explains each design choice and the limits that Zed and Angular set today.
 
-The repo has the launcher and its tests. The Rust extension does not exist yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
+The repo has the launcher and the Rust extension that starts it in TypeScript and HTML files. The `Angular` language and its HTML server do not exist yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
 
 ## What the extension must do
 
@@ -38,10 +38,12 @@ Angular buffer   angular-language-server
 Zed starts the server in five steps:
 
 1. You open a `.ts`, HTML, or Angular file in a trusted worktree, and Zed asks the extension for the server command.
-2. The Rust code checks the worktree root for Angular. It reads `angular.json`, `package.json`, and the lockfile. If none of them mentions Angular, the extension starts no Angular server.
+2. The Rust code checks the worktree root for Angular. It reads `angular.json`, `package.json`, and the lockfile. If none of them mentions Angular, the extension starts the launcher in idle mode. The idle launcher answers `initialize` with no capabilities. The extension installs nothing for such a worktree.
 3. The Rust code installs the pinned `@angular/language-server` into the extension's work dir. It skips the install when `npm_package_installed_version` already reports the pinned version.
-4. The Rust code writes the launcher script into the work dir from an embedded copy and returns `node launcher.mjs` plus the project root.
+4. The Rust code writes the launcher script into the work dir from an embedded copy and returns `node launcher.mjs` with the project root and the work dir.
 5. The launcher resolves `@angular/core` and `typescript` from your project and starts `ngserver` with the right arguments.
+
+Zed shows "Failed to run angular-language-server" in the status bar when the extension returns an error. A test build that returned an error in a plain project showed that message in Zed Preview 1.32.0. The idle launcher avoids the message. It costs one Node process of about 46 MB.
 
 ## A Node launcher reads the installed versions
 
@@ -49,23 +51,13 @@ The Rust side and the launcher each read part of the project. The WASM sandbox s
 
 | Fact | Who reads it | From where | What it decides |
 |---|---|---|---|
-| Is this an Angular worktree | Rust | `angular.json`, root `package.json`, lockfile | start the server or not |
+| Is this an Angular worktree | Rust | `angular.json`, root `package.json`, lockfiles | start `ngserver` or the idle launcher |
 | Installed `@angular/core` version | launcher | `require.resolve` from the project root | `--angularCoreVersion` |
 | Installed `typescript` version | launcher | `require.resolve` from the project root | project TypeScript or the bundled 6.0.3 |
 | Installed `@angular/language-service` | launcher | `require.resolve` from the project root | project copy or the bundled one |
 | Which tsconfig owns a file | `ngserver` | its own project service | which template features to check |
 
-The Rust side holds three fields:
-
-```rust
-struct AngularWorktree {
-	root: PathBuf,
-	work_dir: PathBuf,
-	settings: AngularSettings, // from lsp.angular-language-server
-}
-```
-
-The launcher turns that into a plan and logs it to the server log before `ngserver` starts:
+The Rust side passes two paths to the launcher, the worktree root and the extension's work dir. The launcher turns them into a plan and logs it to the server log before `ngserver` starts:
 
 ```ts
 type LaunchPlan = {
@@ -240,6 +232,8 @@ Results for the chosen design, with the median and the range across runs:
 
 "First template diagnostic" counts from process start until the server reports a planted error in an external template. It uses the runs that opened the template first. Those are half of each `ng new` set and 3 of the 5 angular/components runs. "Memory" is the macOS footprint of every server process together, including vtsls and its tsserver processes. `ngserver` itself took 378 MB on `ng new` 22 and 792 MB on angular/components.
 
+In Zed Preview 1.32.0, the planted error in `app.html` of an `ng new` 22 project arrived 1.60 s after the server process started. That is the median of 10 runs, with a range of 1.45 to 2.63 s. The benchmark client measured 1.27 s on the same project with a different template. Zed's own startup does not explain the difference, because a run that opened the file 25 s after Zed started took 1.74 s.
+
 A CPU profile of `ngserver` on angular/components shows what bounds startup. Of 8.4 s of busy time, TypeScript took 3.9 s and the Angular compiler and language service took 2.5 s. Both run on one thread. The standalone design reached the first template diagnostic sooner because vtsls builds its program on another core at the same time.
 
 Latency after an edit grows with project size. On `ng new`, completion, hover, and definition answered in 9 to 16 ms at p50. On angular/components, they took 105 to 122 ms. Both designs run the same language service code and measured the same.
@@ -330,7 +324,6 @@ Each row gives the decision and its evidence.
 
 The benchmark client has not run Zed itself. A scripted test run in Zed has to answer these questions:
 
-- What does Zed show when the extension declines to start a server in a non-Angular worktree?
 - Do `ngserver` and an HTML server list the same HTML elements twice in a template? Setting `html.suggest.html5: false` on `angular-html-language-server` could remove the copies.
 - Does vtsls or `ngserver` come first for rename by default?
 - Does Tailwind complete classes inside inline templates once string scopes opt in?

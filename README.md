@@ -2,7 +2,7 @@
 
 angular-zed adds Angular's language server to Zed. It runs `ngserver`, the server that Angular's VS Code extension uses, next to Zed's TypeScript server.
 
-The extension is not ready to install yet.
+Zed does not list the extension yet. You can install it from this repo as a dev extension.
 
 ## What the extension must do
 
@@ -17,30 +17,45 @@ The extension is not ready to install yet.
 ## How it works
 
 1. You open a `.ts`, HTML, or Angular file, and Zed asks the extension for the server command.
-2. The extension looks for Angular in `angular.json`, `package.json`, and the lockfile. In other projects it starts nothing.
+2. The extension looks for Angular in `angular.json`, `package.json`, and the lockfile. In other projects it starts a server with no features. Zed shows an error when an extension refuses to start one.
 3. The extension installs `@angular/language-server` into its own folder and starts the launcher.
 4. The launcher finds the TypeScript and Angular versions in your `node_modules` and starts `ngserver` with them.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) explains each design choice and the limits that Zed and Angular set.
+
+## Install as a dev extension
+
+Zed builds the extension with Rust, and it needs Rust from [rustup](https://rustup.rs).
+
+1. Clone this repo.
+2. In Zed, run `zed: install dev extension` and pick the repo folder.
+3. Open an Angular project.
+
+The first Angular project downloads `@angular/language-server` into the extension's folder. That download needs network access.
+
+Zed uninstalls the Angular extension from its registry when you install this one, because both use the id `angular`. To go back, uninstall this one and install the registry extension again.
 
 ## Status
 
 | Part | Status |
 | --- | --- |
 | Launcher, in [`launcher/`](launcher) | Done |
-| Rust extension that installs and starts the server | Next |
-| Angular highlighting from tree-sitter-angular | Planned |
+| Rust extension, in [`src/`](src) | Done |
+| Angular highlighting from tree-sitter-angular | Next |
 | HTML completion in Angular templates | Planned |
 
 ## Development
 
-The tests need Node 24 or later.
+The tests need Node 24 or later and Rust from rustup.
 
 ```sh
 npm test
+cargo test
 ```
 
 The tests run the launcher against small fake projects. They also run a real `ngserver` session on an `ng new` 22 project. The first run builds that project in `.cache/live`. That run needs network access. On an Apple M1 it takes about 17 seconds.
+
+`scripts/zed-sandbox.sh <project> [file[:line[:col]]]` builds the extension and opens a project in Zed Preview on macOS. Zed Preview runs with its own data dir in `/tmp/angular-zed-sandbox`, so your Zed settings and extensions stay as they are.
 
 ## License
 

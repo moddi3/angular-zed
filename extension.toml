@@ -1,0 +1,12 @@
+id = "angular"
+name = "Angular"
+description = "Adds Angular diagnostics, completion, hover, and go-to-definition to templates."
+version = "0.1.0"
+schema_version = 1
+authors = ["Vlad Ivanov <oss@moddi3.com>"]
+repository = "https://github.com/moddi3/angular-zed"
+
+[language_servers.angular-language-server]
+name = "Angular Language Server"
+languages = ["TypeScript", "HTML"]
+language_ids = { "TypeScript" = "typescript", "HTML" = "html" }
