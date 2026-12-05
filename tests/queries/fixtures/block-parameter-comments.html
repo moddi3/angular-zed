@@ -1,0 +1,8 @@
+@if (user // signed in) {
+  <p>{{ user.name }}</p>
+} @else if (guest // see login()) {
+  <p>Guest</p>
+}
+@for (item of items // all items; track item.id // stable id) {
+  <li>{{ item }}</li>
+}
