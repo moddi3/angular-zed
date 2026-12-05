@@ -42,3 +42,22 @@ export function grammarLibrary() {
 export function treeSitter(command, ...args) {
 	return spawnSync(cli, [command, "-l", grammarLibrary(), "--lang-name", "angular", ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
 }
+
+// Zed pushes captures in the order tree-sitter returns them, and each byte shows the last
+// pushed capture that covers it (`BufferChunks::next` in crates/language/src/buffer.rs).
+// Captures named `_…` match no theme key, so Zed never pushes them.
+export function zedHighlights(file) {
+	const query = join(root, "languages", "angular", "highlights.scm");
+	const { status, stdout, stderr } = treeSitter("query", "--captures", query, file);
+	if (status !== 0) throw new Error(stderr);
+	const source = readFileSync(file);
+	const lineStarts = [0];
+	source.forEach((byte, index) => byte === 10 && lineStarts.push(index + 1));
+	const highlights = new Array(source.length).fill(null);
+	const captures = stdout.matchAll(/capture: \d+ - ([\w.]+), start: \((\d+), (\d+)\), end: \((\d+), (\d+)\)/g);
+	for (const [, name, startRow, startColumn, endRow, endColumn] of captures) {
+		if (name.startsWith("_")) continue;
+		highlights.fill(name, lineStarts[startRow] + Number(startColumn), lineStarts[endRow] + Number(endColumn));
+	}
+	return { source, highlights };
+}

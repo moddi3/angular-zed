@@ -8,8 +8,8 @@ repository = "https://github.com/moddi3/angular-zed"
 
 [language_servers.angular-language-server]
 name = "Angular Language Server"
-languages = ["TypeScript", "HTML"]
-language_ids = { "TypeScript" = "typescript", "HTML" = "html" }
+languages = ["TypeScript", "HTML", "Angular"]
+language_ids = { "TypeScript" = "typescript", "HTML" = "html", "Angular" = "html" }
 
 [grammars.angular]
 repository = "https://github.com/dlvandenberg/tree-sitter-angular"
