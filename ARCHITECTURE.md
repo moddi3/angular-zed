@@ -124,7 +124,7 @@ The extension needs the fork because upstream has merged nothing since May 2026.
 
 Upstream's query files use Neovim-only features, so the extension writes its own queries for Zed's capture names. zed-angular's queries color every dashed tag as a type ([#76](https://github.com/nathansbradshaw/zed-angular/issues/76)) and color `*` in `a * b` as a binding. The new queries come with query tests.
 
-Zed colors each position with the last capture that covers it ([`buffer.rs` L5782-L5830](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/buffer.rs#L5782-L5830)). A later pattern therefore beats an earlier one on the same node, and a child beats its parent. The query test applies the same rule to the captures from the tree-sitter CLI and checks 84 spots in 48 templates.
+Zed colors each position with the last capture that covers it ([`buffer.rs` L5782-L5830](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/buffer.rs#L5782-L5830)). A later pattern therefore beats an earlier one on the same node, and a child beats its parent. The query test applies the same rule to the captures from the tree-sitter CLI and checks the color of chosen spots in the test templates.
 
 `ngserver` provides no semantic tokens ([`initialization.ts` L19-L63](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/initialization.ts#L19-L63)). All template highlighting comes from the grammar.
 

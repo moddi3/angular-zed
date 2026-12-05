@@ -80,7 +80,7 @@ cargo test
 
 The tests run the launcher against small fake projects. They also run a real `ngserver` session on an `ng new` 22 project. The first run builds that project in `.cache/live`. That run needs network access. On an Apple M1 it takes about 17 seconds.
 
-The query tests build tree-sitter-angular at the commit that `extension.toml` pins. They count the parse errors in 48 templates. They also check the color at 84 spots with the rule that Zed uses when two captures overlap.
+The query tests build tree-sitter-angular at the commit that `extension.toml` pins. They count the parse errors in every test template. They also check the color of chosen spots with the rule that Zed uses when two captures overlap.
 
 `scripts/zed-sandbox.sh <project> [file[:line[:col]]]` builds the extension and opens a project in Zed Preview on macOS. Zed Preview runs with its own data dir in `/tmp/angular-zed-sandbox`, so your Zed settings and extensions stay as they are. Its first run downloads about 630 MB of build tools for the grammar into `~/.cache/tree-sitter`.
 
