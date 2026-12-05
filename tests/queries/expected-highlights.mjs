@@ -130,4 +130,8 @@ export default [
 	{ fixture: "array-elements.html", in: "active ? 'on' : 'off'", text: ["'on'", "'off'"], capture: "string" },
 	{ fixture: "binding-comments.html", text: "// note", capture: "comment" },
 	{ fixture: "binding-comments.html", text: "// saves the form", capture: "comment" },
+	{ fixture: "start-tag-comments.html", text: "// the name field", capture: "comment" },
+	{ fixture: "start-tag-comments.html", text: "/* saves the form */", capture: "comment" },
+	{ fixture: "start-tag-comments.html", in: "[value]", text: "value", capture: "attribute" },
+	{ fixture: "start-tag-comments.html", in: "type=", text: "type", capture: "attribute" },
 ];

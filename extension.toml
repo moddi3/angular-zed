@@ -13,4 +13,4 @@ language_ids = { "TypeScript" = "typescript", "HTML" = "html", "Angular" = "html
 
 [grammars.angular]
 repository = "https://github.com/moddi3/tree-sitter-angular"
-rev = "06d9f4b00f786058f26b6d392bbf13bc7a757dcc"
+rev = "d7519aa49c168990765188134c36212b917539f0"
