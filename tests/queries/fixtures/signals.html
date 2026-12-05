@@ -1,0 +1,4 @@
+<p>{{ count() }} {{ doubled() * 2 }}</p>
+<p [class.active]="isActive()">{{ user().name }}</p>
+<button (click)="count.set(count() + 1)">inc</button>
+<button (click)="count.update(c => c + 1)">update</button>

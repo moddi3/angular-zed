@@ -1,0 +1,13 @@
+@switch (kind) {
+  @case (
+    (
+      field.metadata.type === 'integer' ||
+      field.metadata.type === 'numericalString'
+    ) ?
+      field.metadata.type
+    : ''
+  ) {
+    <span>numeric</span>
+  }
+}
+<p>after</p>

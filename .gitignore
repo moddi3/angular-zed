@@ -1,3 +1,5 @@
 /.cache/
 /target/
 /extension.wasm
+/grammars/
+/node_modules/

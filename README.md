@@ -35,27 +35,54 @@ The first Angular project downloads `@angular/language-server` into the extensio
 
 Zed uninstalls the Angular extension from its registry when you install this one, because both use the id `angular`. To go back, uninstall this one and install the registry extension again.
 
+## Templates
+
+Files named `*.component.html` or `*.ng.html` open as Angular and get Angular highlighting. Every other `.html` file opens as HTML, including the `app.html` that `ng new` creates. In an Angular project, HTML files still get Angular diagnostics, completion, hover, and go-to-definition. To get Angular highlighting in them, map them to `Angular` with Zed's `file_types` setting.
+
+Inline templates in `.ts` files get Angular highlighting and Tailwind completion with no settings.
+
+Zed starts Tailwind only for a fixed list of languages, and `Angular` is not on it. Add these two settings to get Tailwind completion in Angular files.
+
+```json
+{
+  "languages": {
+    "Angular": { "language_servers": ["...", "tailwindcss-language-server"] }
+  },
+  "lsp": {
+    "tailwindcss-language-server": {
+      "settings": { "includeLanguages": { "angular": "html" } }
+    }
+  }
+}
+```
+
+Tailwind reads `includeLanguages` only when it starts, so restart Zed after you add them.
+
 ## Status
 
 | Part | Status |
 | --- | --- |
 | Launcher, in [`launcher/`](launcher) | Done |
 | Rust extension, in [`src/`](src) | Done |
-| Angular highlighting from tree-sitter-angular | Next |
+| Angular highlighting, in [`languages/angular/`](languages/angular) | Done |
+| Grammar fixes for templates that tree-sitter-angular misparses | Next |
 | HTML completion in Angular templates | Planned |
 
 ## Development
 
-The tests need Node 24 or later and Rust from rustup.
+The tests need Node 24 or later, Rust from rustup, and a C compiler.
 
 ```sh
+npm ci
 npm test
 cargo test
 ```
 
 The tests run the launcher against small fake projects. They also run a real `ngserver` session on an `ng new` 22 project. The first run builds that project in `.cache/live`. That run needs network access. On an Apple M1 it takes about 17 seconds.
 
-`scripts/zed-sandbox.sh <project> [file[:line[:col]]]` builds the extension and opens a project in Zed Preview on macOS. Zed Preview runs with its own data dir in `/tmp/angular-zed-sandbox`, so your Zed settings and extensions stay as they are.
+The query tests build tree-sitter-angular at the commit that `extension.toml` pins. They count the parse errors in every test template. They also check the color of chosen spots with the rule that Zed uses when two captures overlap.
+
+`scripts/zed-sandbox.sh <project> [file[:line[:col]]]` builds the extension and opens a project in Zed Preview on macOS. Zed Preview runs with its own data dir in `/tmp/angular-zed-sandbox`, so your Zed settings and extensions stay as they are. Its first run downloads about 630 MB of build tools for the grammar into `~/.cache/tree-sitter`.
 
 ## License
 

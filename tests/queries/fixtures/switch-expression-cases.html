@@ -1,0 +1,6 @@
+@switch (status()) {
+  @case (Status.Active) { <span>active</span> }
+  @case (count > 10) { <span>many</span> }
+  @case (a + b) { <span>sum</span> }
+  @default { <span>other</span> }
+}

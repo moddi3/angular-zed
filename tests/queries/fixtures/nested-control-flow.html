@@ -1,0 +1,10 @@
+@for (group of groups(); track group.id) {
+  @if (group.items.length) {
+    @switch (group.kind) {
+      @case ('a') { @for (i of group.items; track i) { <b>{{ i }}</b> } }
+      @default { <i>{{ group.kind }}</i> }
+    }
+  } @else {
+    @defer (on viewport) { <app-empty /> } @placeholder { <span>…</span> }
+  }
+}

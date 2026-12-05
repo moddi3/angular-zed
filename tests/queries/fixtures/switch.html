@@ -1,0 +1,11 @@
+@switch (mode) {
+  @case ('edit') {
+    <app-editor />
+  }
+  @case ('view') {
+    <app-viewer />
+  }
+  @default {
+    <p>Unknown</p>
+  }
+}

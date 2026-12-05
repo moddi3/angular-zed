@@ -2,7 +2,7 @@
 
 The extension runs Angular's own language server next to Zed's TypeScript server. This document explains each design choice and the limits that Zed and Angular set today.
 
-The repo has the launcher and the Rust extension that starts it in TypeScript and HTML files. The `Angular` language and its HTML server do not exist yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
+The repo has the launcher, the Rust extension, and the `Angular` language. The HTML server for `Angular` buffers does not exist yet. Each decision below rests on a pinned source line, a prototype, or a measurement taken in December 2026.
 
 ## What the extension must do
 
@@ -101,7 +101,7 @@ Since Angular CLI 20, `ng new` names templates `app.html`. Those files open as `
 | Angular diagnostics, completion, hover, definition | `ngserver` | `ngserver`, in Angular worktrees |
 | HTML completion and CSS in `style=""` | `angular-html-language-server` | Zed's HTML extension |
 | Emmet | the Emmet extension, which already lists `Angular` | the Emmet extension |
-| Tailwind | needs a setting | works |
+| Tailwind | needs two settings | works |
 | Formatting | Prettier, once you allow it | Prettier, with the parser from your `.prettierrc` |
 
 To get Angular highlighting in a file such as `app.html`, map it to `Angular` with Zed's `file_types` setting.
@@ -118,11 +118,13 @@ Some templates have a base name that differs from their component, such as `prof
 
 ### Highlighting comes from tree-sitter-angular
 
-[tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) is the only Angular grammar in use. Neovim uses it, and an open Helix pull request adds it. The extension pins a fork of its latest commit, `38a8014`, and sends each fix upstream.
+[tree-sitter-angular](https://github.com/dlvandenberg/tree-sitter-angular) is the only Angular grammar in use. Neovim uses it, and an open Helix pull request adds it. The extension pins its latest commit, `38a8014`. A fork with fixes comes next, and each fix goes upstream.
 
 The extension needs the fork because upstream has merged nothing since May 2026. Its latest commit parses 31 of 48 valid templates without errors. zed-angular's pinned commit parses 28. The failures include `typeof`, `@for` with a computed `track`, `item.path!`, `?.[`, `++`, `@boundary`, and a bare `&` in text ([#55](https://github.com/nathansbradshaw/zed-angular/issues/55)).
 
 Upstream's query files use Neovim-only features, so the extension writes its own queries for Zed's capture names. zed-angular's queries color every dashed tag as a type ([#76](https://github.com/nathansbradshaw/zed-angular/issues/76)) and color `*` in `a * b` as a binding. The new queries come with query tests.
+
+Zed colors each position with the last capture that covers it ([`buffer.rs` L5782-L5830](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/buffer.rs#L5782-L5830)). A later pattern therefore beats an earlier one on the same node, and a child beats its parent. The query test applies the same rule to the captures from the tree-sitter CLI and checks the color of chosen spots in the test templates.
 
 `ngserver` provides no semantic tokens ([`initialization.ts` L19-L63](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/initialization.ts#L19-L63)). All template highlighting comes from the grammar.
 
@@ -130,9 +132,13 @@ Upstream's query files use Neovim-only features, so the extension writes its own
 
 Zed's TypeScript grammar already injects the language named `Angular` into `@Component({ template })` and CSS into `styles` ([`injections.scm` L113-L162](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/grammars/src/typescript/injections.scm#L113-L162)). Naming the language `Angular` is all the extension does for inline highlighting.
 
-`angular-language-server` attaches to TypeScript buffers. It gives Angular diagnostics, completion, hover, and definition inside inline templates. It also answers CSS completion and hover inside `styles`. Angular's hover returns nothing outside templates and decorator fields ([`language_service.ts` L319-L330](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/language_service.ts#L319-L330)). It therefore should not repeat vtsls's hover in plain TypeScript code ([#26](https://github.com/nathansbradshaw/zed-angular/issues/26)). A test run in Zed still has to confirm the single hover.
+`angular-language-server` attaches to TypeScript buffers. It gives Angular diagnostics, completion, hover, and definition inside inline templates. It also answers CSS completion and hover inside `styles`. Angular's hover returns nothing outside templates and decorator fields ([`language_service.ts` L319-L330](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/language_service.ts#L319-L330)). It therefore does not repeat vtsls's hover in plain TypeScript code ([#26](https://github.com/nathansbradshaw/zed-angular/issues/26)). In Zed Preview 1.32.0, hover and completion in `app.ts` each showed one result.
 
-Inline templates get no HTML completion, Emmet, or Tailwind. Zed starts no language server for an injected region. The pull request that added it ([zed#46870](https://github.com/zed-industries/zed/pull/46870)) closed without merging.
+Tailwind completes classes in inline templates with no settings. It already runs for TypeScript buffers, and the `Angular` config opts it into string scopes. Without that opt-in, Zed sent Tailwind no completion request inside the template.
+
+Plain text in an inline template shows TypeScript's string color. TypeScript's grammar colors the whole template literal, and the Angular grammar has no capture for text that would cover it.
+
+Inline templates get no HTML completion or Emmet. Zed starts no language server for an injected region. The pull request that added it ([zed#46870](https://github.com/zed-industries/zed/pull/46870)) closed without merging.
 
 ## Existing extensions handle stylesheets
 
@@ -253,7 +259,7 @@ Each of these limits comes from outside the extension. Most rows link the source
 | No globs in language suffixes | `app.html` gets HTML highlighting unless you set `file_types` | [`available_languages.rs`](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/available_languages.rs#L241-L330) | none filed |
 | Tailwind attaches to a fixed list of languages | Tailwind needs a setting in `Angular` buffers | [`lib.rs` L261-L282](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/languages/src/lib.rs#L261-L282) | [zed#67874](https://github.com/zed-industries/zed/pull/67874), [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
 | Prettier needs `prettier.allowed` | Prettier needs a setting in `Angular` buffers | [`lsp_store.rs` L1852-L1860](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L1852-L1860) | [zed#67874](https://github.com/zed-industries/zed/pull/67874), [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
-| No language server in injected regions | no HTML, Emmet, or Tailwind completion in inline templates | [zed#46870](https://github.com/zed-industries/zed/pull/46870) closed | none open |
+| No language server in injected regions | no HTML or Emmet completion in inline templates | [zed#46870](https://github.com/zed-industries/zed/pull/46870) closed | none open |
 | Inline styles are always CSS | SCSS in `styles` highlights as CSS | [`injections.scm` L162](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/grammars/src/typescript/injections.scm#L162) | [zed#8795](https://github.com/zed-industries/zed/issues/8795) |
 | No extension commands or custom requests | no "go to component", "go to template", or progress for project loading | [`lsp.rs` L569-L577](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/lsp/src/lsp.rs#L569-L577) | [zed#18043](https://github.com/zed-industries/zed/issues/18043) |
 | Rename goes to one server | a rename can skip templates, depending on your server order | [`project.rs` L4874-L4919](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/project.rs#L4874-L4919) | [zed#67867](https://github.com/zed-industries/zed/discussions/67867) |
@@ -326,7 +332,6 @@ The benchmark client has not run Zed itself. A scripted test run in Zed has to a
 
 - Do `ngserver` and an HTML server list the same HTML elements twice in a template? Setting `html.suggest.html5: false` on `angular-html-language-server` could remove the copies.
 - Does vtsls or `ngserver` come first for rename by default?
-- Does Tailwind complete classes inside inline templates once string scopes opt in?
 - Does Zed send `workspace/didChangeWatchedFiles`? `ngserver` starts faster with `--useClientSideFileWatcher`, but only when the editor sends these events.
 - Which `file_types` globs does Zed accept for templates such as `src/app/**/*.html`?
 - Does Zed's Prettier format `app.html` with the `angular` parser from the project's `.prettierrc`?

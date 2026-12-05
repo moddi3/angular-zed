@@ -1,0 +1,5 @@
+<div [@fadeIn]="state" (@fadeIn.done)="onDone($event)"></div>
+<div @slide></div>
+<div [@.disabled]="disableAnimations"></div>
+<div animate.enter="fade-in" animate.leave="fade-out"></div>
+<div [animate.enter]="enterClass()" (animate.leave)="onLeave($event)"></div>

@@ -1,0 +1,6 @@
+<ng-template #tpl let-item let-idx="index">
+  <span>{{ idx }}: {{ item }}</span>
+</ng-template>
+<ng-container *ngTemplateOutlet="tpl; context: ctx"></ng-container>
+<ng-content select="[slot=header]"></ng-content>
+<ng-content />

@@ -1,0 +1,5 @@
+<li *ngFor="let item of items; let i = index; trackBy: trackById; let last = last">{{ i }} {{ item }}</li>
+<div *ngIf="user$ | async as user; else loading">{{ user.name }}</div>
+<ng-template #loading><p>Loading</p></ng-template>
+<div *ngIf="cond; then thenBlock else elseBlock"></div>
+<ng-container *ngTemplateOutlet="tpl; context: { $implicit: data, extra: 1 }"></ng-container>

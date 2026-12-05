@@ -1,0 +1,9 @@
+@defer (on viewport; prefetch on idle) {
+  <app-heavy />
+} @placeholder (minimum 500ms) {
+  <p>placeholder</p>
+} @loading (after 100ms; minimum 1s) {
+  <p>loading</p>
+} @error {
+  <p>error</p>
+}

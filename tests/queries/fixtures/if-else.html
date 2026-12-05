@@ -1,0 +1,10 @@
+@if (user.isLoggedIn) {
+  <p>Welcome {{ user.name }}</p>
+} @else if (user.isGuest) {
+  <p>Guest</p>
+} @else {
+  <p>Please log in</p>
+}
+@if (user$ | async; as u) {
+  <span>{{ u.name }}</span>
+}

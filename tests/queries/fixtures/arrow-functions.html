@@ -1,0 +1,3 @@
+<button (click)="items.update(list => [...list, newItem])">add</button>
+<p>{{ items().filter(x => x.done).length }}</p>
+<p>{{ list.map((a, b) => a + b) }}</p>
