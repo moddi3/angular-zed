@@ -33,6 +33,8 @@ Zed builds the extension with Rust, and it needs Rust from [rustup](https://rust
 
 The first Angular project downloads `@angular/language-server` into the extension's folder. That download needs network access.
 
+Zed uninstalls the Angular extension from its registry when you install this one, because both use the id `angular`. To go back, uninstall this one and install the registry extension again.
+
 ## Status
 
 | Part | Status |
