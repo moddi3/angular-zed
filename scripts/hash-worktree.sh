@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Prints one SHA-256 over every file and symlink under <dir>, node_modules and lockfiles included.
 set -euo pipefail
 
 if [[ $# -ne 1 || ! -d $1 ]]; then

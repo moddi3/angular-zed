@@ -7,21 +7,19 @@ const SERVER_PACKAGE: &str = "@angular/language-server";
 const SERVER_VERSION: &str = "22.3.2";
 const LAUNCHER: &str = include_str!("../launcher/launcher.mjs");
 
-// A worktree is Angular when one of these root files contains its needle.
-// The empty needle makes any `angular.json` count.
-const ANGULAR_MARKERS: [(&str, &str); 6] = [
-    ("angular.json", ""),
-    ("package.json", "@angular/core"),
-    ("package-lock.json", "@angular/core"),
-    ("pnpm-lock.yaml", "@angular/core"),
-    ("yarn.lock", "@angular/core"),
-    ("bun.lock", "@angular/core"),
+const DEPENDENCY_FILES: [&str; 5] = [
+    "package.json",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
 ];
 
 fn is_angular(read: impl Fn(&str) -> Option<String>) -> bool {
-    ANGULAR_MARKERS
-        .iter()
-        .any(|(file, needle)| read(file).is_some_and(|text| text.contains(needle)))
+    read("angular.json").is_some()
+        || DEPENDENCY_FILES
+            .iter()
+            .any(|file| read(file).is_some_and(|text| text.contains("@angular/core")))
 }
 
 fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {

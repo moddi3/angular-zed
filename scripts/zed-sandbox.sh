@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Builds the extension, installs it as a dev extension into an isolated Zed Preview
-# data dir, and opens <project> there, optionally at <file[:line[:col]]>.
 set -euo pipefail
 
 if [[ $# -lt 1 || $# -gt 2 || ! -d $1 ]]; then
