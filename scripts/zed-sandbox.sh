@@ -15,6 +15,8 @@ pid_file="$sandbox/zed.pid"
 command -v cargo >/dev/null || PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 cargo build --quiet --release --target wasm32-wasip2 --manifest-path "$repo/Cargo.toml"
 cp "$repo/target/wasm32-wasip2/release/angular.wasm" "$repo/extension.wasm"
+[[ -x $repo/node_modules/.bin/tree-sitter ]] || npm ci --prefix "$repo"
+node "$repo/scripts/grammar.mjs" "$repo/grammars/angular.wasm"
 
 if [[ -f $pid_file ]]; then
 	old_pid=$(cat "$pid_file")

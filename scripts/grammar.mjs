@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 const root = join(import.meta.dirname, "..");
@@ -39,6 +39,11 @@ export function grammarLibrary() {
 	return buildOnce(`${source}.so`, (lib) => execFileSync(cli, ["build", "-o", lib, source], { stdio: ["ignore", "ignore", "pipe"] }));
 }
 
+export function grammarWasm() {
+	const source = grammarSource();
+	return buildOnce(`${source}.wasm`, (wasm) => execFileSync(cli, ["build", "--wasm", "-o", wasm, source], { stdio: ["ignore", "ignore", "pipe"] }));
+}
+
 export function treeSitter(command, ...args) {
 	return spawnSync(cli, [command, "-l", grammarLibrary(), "--lang-name", "angular", ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
 }
@@ -60,4 +65,10 @@ export function zedHighlights(file) {
 		highlights.fill(name, lineStarts[startRow] + Number(startColumn), lineStarts[endRow] + Number(endColumn));
 	}
 	return { source, highlights };
+}
+
+if (import.meta.main) {
+	const [output] = process.argv.slice(2);
+	mkdirSync(dirname(output), { recursive: true });
+	copyFileSync(grammarWasm(), output);
 }
