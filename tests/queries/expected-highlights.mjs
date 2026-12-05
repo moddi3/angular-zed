@@ -136,4 +136,7 @@ export default [
 	{ fixture: "start-tag-comments.html", in: "type=", text: "type", capture: "attribute" },
 	{ fixture: "switch-value-expression.html", in: "count + 1", text: "+", capture: "operator" },
 	{ fixture: "switch-value-expression.html", text: "@case", capture: "keyword" },
+	{ fixture: "single-quoted-bindings.html", text: "\"Hello \"", capture: "string" },
+	{ fixture: "single-quoted-bindings.html", in: "\" + name", text: "+", capture: "operator" },
+	{ fixture: "single-quoted-bindings.html", in: "save()", text: "save", capture: "function" },
 ];
