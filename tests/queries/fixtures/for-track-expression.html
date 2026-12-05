@@ -1,0 +1,9 @@
+@for (item of items; track item.name + item.id) {
+  <li>{{ item }}</li>
+}
+@for (item of items(); track $index) {
+  <li>{{ item }}</li>
+}
+@for (item of items; track trackFn($index, item)) {
+  <li>{{ item }}</li>
+}

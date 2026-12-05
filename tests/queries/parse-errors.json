@@ -1,0 +1,19 @@
+{
+	"animation-bindings.html": { "error": 16, "missing": 0 },
+	"assignment-operators.html": { "error": 0, "missing": 1 },
+	"boundary.html": { "error": 15, "missing": 0 },
+	"comments.html": { "error": 6, "missing": 0 },
+	"content-block.html": { "error": 12, "missing": 0 },
+	"defer-triggers.html": { "error": 11, "missing": 0 },
+	"for-track-expression.html": { "error": 3, "missing": 0 },
+	"increment-decrement.html": { "error": 2, "missing": 0 },
+	"issue-55-bare-ampersand.html": { "error": 9, "missing": 0 },
+	"issue-74-indentation.html": { "error": 2, "missing": 0 },
+	"regex.html": { "error": 2, "missing": 0 },
+	"safe-navigation.html": { "error": 1, "missing": 1 },
+	"structural-directives.html": { "error": 3, "missing": 0 },
+	"switch-default-never.html": { "error": 4, "missing": 0 },
+	"template-literals.html": { "error": 2, "missing": 0 },
+	"text-braces-and-at.html": { "error": 3, "missing": 0 },
+	"typeof-void-in-exp.html": { "error": 9, "missing": 0 }
+}

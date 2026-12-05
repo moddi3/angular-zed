@@ -1,0 +1,6 @@
+<svg viewBox="0 0 100 100" [attr.width]="size">
+  <circle [attr.cx]="x" [attr.cy]="y" r="10" (click)="pick()" />
+  @for (p of points; track p.id) {
+    <svg:rect [attr.x]="p.x" [attr.y]="p.y" width="2" height="2" />
+  }
+</svg>

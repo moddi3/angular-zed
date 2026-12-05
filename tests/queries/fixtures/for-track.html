@@ -1,0 +1,5 @@
+@for (item of items; track item.id; let i = $index, e = $even, l = $last) {
+  <li [class.even]="e">{{ i }}: {{ item.name }} {{ $count }} {{ $first }} {{ $odd }}</li>
+} @empty {
+  <li>No items</li>
+}

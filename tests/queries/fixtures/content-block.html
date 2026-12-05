@@ -1,0 +1,8 @@
+<react-list [items]="items">
+  @content(header) {
+    <h2>Header</h2>
+  }
+  @content(row; let item, index) {
+    <li>{{ index }} {{ item.name }}</li>
+  }
+</react-list>

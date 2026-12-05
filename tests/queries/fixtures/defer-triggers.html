@@ -1,0 +1,13 @@
+@defer (on interaction(trigger); on hover(trigger); on timer(2s); on immediate; when isReady(); prefetch when shouldPrefetch) {
+  <app-chart />
+}
+<button #trigger>Load</button>
+@defer (hydrate on viewport; hydrate when ready) {
+  <app-hydrated />
+}
+@defer {
+  <app-lazy />
+}
+@defer (hydrate never) {
+  <app-static />
+}

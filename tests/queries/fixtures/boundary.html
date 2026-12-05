@@ -1,0 +1,7 @@
+@boundary {
+  <app-risky />
+} @error (when isNetworkError($error); let e = $error, reset = $reset) {
+  <p>{{ e.message }} <button (click)="reset()">retry</button></p>
+} @error {
+  <p>Something failed</p>
+}
