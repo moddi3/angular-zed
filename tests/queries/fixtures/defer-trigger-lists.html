@@ -1,0 +1,6 @@
+@defer (on idle, timer(500ms); prefetch on immediate, timer(2s)) {
+  <app-chart />
+}
+@defer (hydrate on idle, timer(1s)) {
+  <app-feed />
+}

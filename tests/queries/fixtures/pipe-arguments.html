@@ -1,0 +1,3 @@
+<li *ngFor="let row of rows | slice:0:limit + 1">{{ row }}</li>
+<p>{{ updated | date:'short':zone ?? 'UTC' }}</p>
+<p>{{ !loading | json }}</p>

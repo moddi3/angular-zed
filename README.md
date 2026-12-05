@@ -65,8 +65,8 @@ Tailwind reads `includeLanguages` only when it starts, so restart Zed after you 
 | Launcher, in [`launcher/`](launcher) | Done |
 | Rust extension, in [`src/`](src) | Done |
 | Angular highlighting, in [`languages/angular/`](languages/angular) | Done |
-| Grammar fixes for templates that tree-sitter-angular misparses | Next |
-| HTML completion in Angular templates | Planned |
+| Grammar fixes, in a [fork of tree-sitter-angular](https://github.com/moddi3/tree-sitter-angular/tree/angular-zed) | Done |
+| HTML completion in Angular templates | Next |
 
 ## Development
 

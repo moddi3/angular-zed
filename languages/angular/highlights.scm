@@ -39,12 +39,17 @@
 (call_expression
   function: (identifier) @function)
 
+(call_expression
+  function: (member_expression
+    property: (identifier) @function))
+
 (pipe_call
   name: (identifier) @function)
 
 (structural_assignment
   name: (identifier) @property
-  ":")
+  value: (_)
+  !operator)
 
 (string) @string
 
@@ -68,7 +73,7 @@
   (#any-of? @constant.builtin "null" "undefined"))
 
 ((identifier) @variable.special
-  (#any-of? @variable.special "this" "$event" "$any" "$implicit" "$index" "$first" "$last" "$even" "$odd" "$count"))
+  (#any-of? @variable.special "this" "$event" "$any" "$implicit" "$index" "$first" "$last" "$even" "$odd" "$count" "$error" "$reset"))
 
 [
   "("
@@ -80,6 +85,7 @@
   "[("
   ")]"
   "[@"
+  "(@"
 ] @punctuation.bracket
 
 [
@@ -88,7 +94,6 @@
   ":"
   ";"
   "?."
-  "!."
 ] @punctuation.delimiter
 
 [
@@ -115,6 +120,18 @@
   "..."
 ] @operator
 
+(unary_operator
+  [
+    "typeof"
+    "void"
+  ] @keyword)
+
+(update_expression
+  operator: _ @operator)
+
+(non_null_expression
+  "!" @operator)
+
 (_
   "+" @operator)
 
@@ -124,13 +141,17 @@
 (structural_assignment
   operator: "=" @operator)
 
-"in" @keyword
+[
+  "in"
+  "instanceof"
+] @keyword
 
 [
   "@"
   (control_keyword)
   (special_keyword)
   (prefetch_keyword)
+  (hydrate_keyword)
   (icu_clause)
 ] @keyword
 
@@ -147,6 +168,14 @@
   ])
 
 (icu_category) @constant
+
+[
+  "bind-"
+  "bindon-"
+  "on-"
+  "bind-@"
+  "on-@"
+] @punctuation.special
 
 (structural_directive
   "*" @punctuation.special

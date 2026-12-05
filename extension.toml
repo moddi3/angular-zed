@@ -12,5 +12,5 @@ languages = ["TypeScript", "HTML", "Angular"]
 language_ids = { "TypeScript" = "typescript", "HTML" = "html", "Angular" = "html" }
 
 [grammars.angular]
-repository = "https://github.com/dlvandenberg/tree-sitter-angular"
-rev = "38a8014ed5452cd6b7cf1399c00177a1f5374256"
+repository = "https://github.com/moddi3/tree-sitter-angular"
+rev = "0437154f4c58cbe0ad2d6abf00ec64a4e3bc7972"
