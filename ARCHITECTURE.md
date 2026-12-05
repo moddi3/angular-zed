@@ -114,6 +114,8 @@ Since Angular CLI 20, `ng new` names templates `app.html`. Those files open as `
 
 To get Angular highlighting in a file such as `app.html`, map it to `Angular` with Zed's `file_types` setting.
 
+Tailwind completion in `Angular` buffers needs `-` in the language's `completion_query_characters`. Zed's HTML extension lists it. Without it, Zed ends the completion query at the dash. Typing `bg-` then opens an unfiltered list that starts with variants such as `*:` and `not-first:`. A test in Zed Preview 1.32.0 showed this with zed-angular 0.0.7, which leaves the setting out. The extension's `Angular` language config sets `completion_query_characters = ["-"]`.
+
 ### Every template reaches the server as `html`
 
 `ngserver` loads the project of an external template only when the client sends language id `html` ([`session.ts` L630](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L630)). It then looks for a `.ts` file with the same base name ([`session.ts` L850-L852](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L850-L852)). zed-angular sends `angular`, so go-to-definition returns nothing until you open the component ([#89](https://github.com/nathansbradshaw/zed-angular/issues/89)).
@@ -311,6 +313,7 @@ Each row gives the decision and its evidence.
 | `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
 | tree-sitter-angular, forked at `38a8014` | adopt | 31 of 48 valid templates parse cleanly. Upstream has merged nothing since May 2026 |
 | New highlight queries with tests | adopt | zed-angular's queries mislabel tags and operators |
+| `-` in `completion_query_characters` | adopt | Zed's HTML extension lists it. Without it, typing `bg-` in a test run gave an unfiltered Tailwind list |
 | Zed's built-in inline template injection | adopt | no injection work needed |
 | Claiming all `.html` files | reject | takes over plain HTML projects |
 | Own copy of `vscode-html-language-server` for `Angular` | adopt | extension servers cannot attach to another extension's language from settings |
