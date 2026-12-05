@@ -48,7 +48,8 @@
 
 (structural_assignment
   name: (identifier) @property
-  ":")
+  value: (_)
+  !operator)
 
 (string) @string
 
@@ -93,7 +94,6 @@
   ":"
   ";"
   "?."
-  "!."
 ] @punctuation.delimiter
 
 [
@@ -168,6 +168,14 @@
   ])
 
 (icu_category) @constant
+
+[
+  "bind-"
+  "bindon-"
+  "on-"
+  "bind-@"
+  "on-@"
+] @punctuation.special
 
 (structural_directive
   "*" @punctuation.special
