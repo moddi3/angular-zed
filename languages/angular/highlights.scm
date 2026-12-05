@@ -39,6 +39,10 @@
 (call_expression
   function: (identifier) @function)
 
+(call_expression
+  function: (member_expression
+    property: (identifier) @function))
+
 (pipe_call
   name: (identifier) @function)
 
