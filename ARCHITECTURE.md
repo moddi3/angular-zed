@@ -110,7 +110,7 @@ Since Angular CLI 20, `ng new` names templates `app.html`. Those files open as `
 | HTML completion and CSS in `style=""` | `angular-html-language-server` | Zed's HTML extension |
 | Emmet | the Emmet extension, which already lists `Angular` | the Emmet extension |
 | Tailwind | needs a setting | works |
-| Formatting | needs a setting | Zed's default for HTML |
+| Formatting | Prettier, once you allow it | Prettier, with the parser from your `.prettierrc` |
 
 To get Angular highlighting in a file such as `app.html`, map it to `Angular` with Zed's `file_types` setting.
 
@@ -144,21 +144,43 @@ Inline templates get no HTML completion, Emmet, or Tailwind. Zed starts no langu
 
 Zed has CSS built in. The `scss` extension covers SCSS and indented Sass, and the `less` extension covers Less. Their grammars parse `:host`, `:host-context()`, and `::ng-deep` with no errors. So does the CSS grammar version that Neovim pins. The extension does not depend on the two third-party extensions. Install them if your project uses those languages.
 
-## Formatting starts only after you pick a formatter
+## Prettier formats templates by default, and oxfmt is opt-in
 
-The extension turns on no formatter by default. With `formatter: "auto"`, Zed uses Prettier only for languages with `prettier.allowed: true` ([`lsp_store.rs` L1852-L1860](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L1852-L1860)). Zed's defaults set it for Vue, Svelte, and Astro. `Angular` has no entry, and an extension cannot add one. [zed#67867](https://github.com/zed-industries/zed/discussions/67867) asks Zed to let extensions set defaults for their own languages.
+### Prettier follows what `ng new` sets up
 
-You can pick one of two formatters.
+`ng new` 22.3 sets up Prettier in every new project. It lists `prettier` in `devDependencies` and writes a `.prettierrc` that formats `*.html` with the `angular` parser ([`.prettierrc.template`](https://github.com/angular/angular-cli/blob/v22.3.0/packages/schematics/angular/workspace/files/.prettierrc.template)). The extension follows that choice and leaves formatting to Zed's built-in Prettier.
 
-**Prettier.** The `Angular` language sets `prettier_parser_name = "angular"`. You turn it on with `prettier.allowed: true` for `Angular`. Prettier 3.10.2 changes the meaning of `(click)="--count"` ([prettier#20688](https://github.com/prettier/prettier/issues/20688)). Fixes are open in [angular-estree-parser#430](https://github.com/prettier/angular-estree-parser/pull/430) and [prettier#20689](https://github.com/prettier/prettier/pull/20689).
+Zed's Prettier already does what a Prettier server in the extension would do. It finds the project's own Prettier in `node_modules` ([`prettier.rs` L79-L112](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/prettier/src/prettier.rs#L79-L112)). It reads the project's config and `.editorconfig`, and it skips files listed in `.prettierignore` ([`prettier_server.js` L175-L183](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/prettier/src/prettier_server.js#L175-L183)). It also applies your `prettier.plugins` and `prettier.options` settings. A second Prettier setup would repeat that work and ignore those settings.
 
-**oxfmt.** oxfmt 0.81.0 has a native Angular formatter. The test corpus had 3,114 files from 48 test templates, `ng new`, and angular/components. oxfmt changed the meaning of no template. Prettier changed the meaning of three. Both tools rewrote `style` and `allow` values in the same 9 files. oxfmt matched Prettier's output byte for byte on 3,044 of 3,102 files.
+With `formatter: "auto"`, Zed uses Prettier only for languages with `prettier.allowed: true` ([`lsp_store.rs` L1852-L1860](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/lsp_store.rs#L1852-L1860)). Zed's defaults set it for HTML, Vue, Svelte, and Astro. `Angular` has no entry. An extension's `config.toml` can set only four defaults for its language, such as the tab size ([`language_registry.rs` L1109-L1117](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/language/src/language_registry.rs#L1109-L1117)). `prettier.allowed` is not one of them. [zed#67867](https://github.com/zed-industries/zed/discussions/67867) asks for an `Angular` entry in Zed's defaults, or for a way for extensions to set it.
+
+Until then, Prettier behaves differently in the two kinds of template buffer:
+
+- In an HTML buffer, such as `app.html`, Zed's Prettier already runs. Zed passes no parser for `.html` files in HTML buffers ([`prettier.rs` L603-L633](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/prettier/src/prettier.rs#L603-L633)). Prettier then takes `parser: angular` from the project's `.prettierrc`. Without that override, Prettier formats the file as plain HTML.
+- In an `Angular` buffer, you turn Prettier on with `prettier.allowed: true` for `Angular`. The `Angular` language sets `prettier_parser_name = "angular"`, so Zed passes the `angular` parser.
+
+Prettier 3.10.2 changes the meaning of `(click)="--count"` ([prettier#20688](https://github.com/prettier/prettier/issues/20688)). Fixes are open in [angular-estree-parser#430](https://github.com/prettier/angular-estree-parser/pull/430) and [prettier#20689](https://github.com/prettier/prettier/pull/20689).
+
+### oxfmt runs only when you turn it on
+
+oxfmt 0.81.0 has a native Angular formatter. The test corpus had 3,114 files from 48 test templates, `ng new`, and angular/components. oxfmt changed the meaning of no template. Prettier changed the meaning of three. Both tools rewrote `style` and `allow` values in the same 9 files. oxfmt matched Prettier's output byte for byte on 3,044 of 3,102 files.
 
 oxfmt picks its Angular formatter only for files named `*.component.html` ([`support.rs` L384](https://github.com/oxc-project/oxc/blob/96759423bd39a7be38d74ed3549c1b840d0199c9/apps/oxfmt/src/core/support.rs#L384)). On angular/components, the plain HTML formatter refused 14 valid templates. It also lowercased a `maxLength` attribute, which can bind a different directive input.
 
 The extension therefore runs its own oxfmt as `angular-oxfmt`. It generates a config in its work dir that copies your project's options and adds one association, `**/*.html` to `angular-html`. It passes that file as `fmt.configPath`. The extension writes nothing to your project. Formatting one template takes under 1.3 ms at p95.
 
-The extension declares the server with `opt_in_languages = ["Angular"]` ([`extension_manifest.rs` L261-L264](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension/src/extension_manifest.rs#L261-L264), Zed 1.31.0 and later). Zed starts it only when you list `angular-oxfmt` in `language_servers` for `Angular`. Put it first in that list. Zed's `"auto"` formatter should then pick it ahead of the oxc extension's oxfmt.
+The extension declares the server with `opt_in_languages = ["Angular"]` ([`extension_manifest.rs` L261-L264](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/extension/src/extension_manifest.rs#L261-L264), Zed 1.31.0 and later). Zed starts it only when you list it in `language_servers`. Set it as the formatter too, because `"auto"` picks Prettier first once Prettier is allowed:
+
+```json
+{
+	"languages": {
+		"Angular": {
+			"language_servers": ["angular-oxfmt", "..."],
+			"formatter": { "language_server": { "name": "angular-oxfmt" } }
+		}
+	}
+}
+```
 
 The generated config has four limits:
 
@@ -293,7 +315,8 @@ Each row gives the decision and its evidence.
 | Claiming all `.html` files | reject | takes over plain HTML projects |
 | Own copy of `vscode-html-language-server` for `Angular` | adopt | extension servers cannot attach to another extension's language from settings |
 | CSS, SCSS, Sass, and Less from existing extensions | adopt | 0 parse errors on Angular selectors |
-| Prettier with the `angular` parser | adopt, behind your setting | formats all 48 test templates. Bug [prettier#20688](https://github.com/prettier/prettier/issues/20688) is open |
+| Zed's built-in Prettier as the default | adopt | `ng new` sets up Prettier, and Zed's Prettier uses the project's install and config. `Angular` buffers need a Zed default or your setting. Bug [prettier#20688](https://github.com/prettier/prettier/issues/20688) is open |
+| A Prettier server in the extension | reject | repeats Zed's Prettier and ignores your `prettier` settings |
 | `angular-oxfmt` | adopt, opt-in | changed the meaning of no template in 3,114 files. Waits for oxfmt fixes after 0.81.0 to ship |
 | oxlint for templates | reject | its plugins cannot use the Angular template parser |
 | Own Angular parser or language server in Rust | reject | the gaps are grammar rules. Template semantics stay in the Angular language service |
@@ -310,5 +333,6 @@ The benchmark client has not run Zed itself. A scripted test run in Zed has to a
 - Does Tailwind complete classes inside inline templates once string scopes opt in?
 - Does Zed send `workspace/didChangeWatchedFiles`? `ngserver` starts faster with `--useClientSideFileWatcher`, but only when the editor sends these events.
 - Which `file_types` globs does Zed accept for templates such as `src/app/**/*.html`?
-- Does Zed's `"auto"` formatter pick `angular-oxfmt` over the oxc extension's oxfmt when you list it first?
+- Does Zed's Prettier format `app.html` with the `angular` parser from the project's `.prettierrc`?
+- Does `angular-oxfmt` format templates on save when you set it as the `formatter`?
 - Does a system Node older than 22.22.3, which Zed accepts, start `ngserver` 22? The server's `engines` field excludes it.
