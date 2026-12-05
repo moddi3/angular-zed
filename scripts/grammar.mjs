@@ -45,7 +45,9 @@ export function grammarWasm() {
 }
 
 export function treeSitter(command, ...args) {
-	return spawnSync(cli, [command, "-l", grammarLibrary(), "--lang-name", "angular", ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+	const result = spawnSync(cli, [command, "-l", grammarLibrary(), "--lang-name", "angular", ...args], { encoding: "utf8", maxBuffer: 64 << 20 });
+	if (result.error) throw result.error;
+	return result;
 }
 
 // Zed pushes captures in the order tree-sitter returns them, and each byte shows the last
