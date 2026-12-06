@@ -97,6 +97,9 @@
   (assignment_expression
     name: (identifier) @constant))
 
+(if_reference
+  (identifier) @constant)
+
 (arrow_function
   parameters: [
     (identifier) @variable.parameter
