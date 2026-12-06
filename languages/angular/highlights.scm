@@ -35,6 +35,10 @@
 (call_expression
   function: (identifier) @function)
 
+(call_expression
+  function: (non_null_expression
+    (identifier) @function))
+
 (pipe_call
   name: (identifier) @function)
 
@@ -78,6 +82,18 @@
 (call_expression
   function: (member_expression
     property: (identifier) @function))
+
+(call_expression
+  function: (non_null_expression
+    (member_expression
+      property: (identifier) @function)))
+
+(arrow_function
+  parameters: [
+    (identifier) @variable.parameter
+    (arrow_function_parameters
+      (identifier) @variable.parameter)
+  ])
 
 [
   "("
