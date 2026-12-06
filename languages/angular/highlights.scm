@@ -16,6 +16,8 @@
   (attribute_value)
 ] @string
 
+(cdata) @string
+
 (comment) @comment
 
 (entity) @string.special
