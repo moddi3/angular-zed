@@ -5,6 +5,8 @@
 
 (doctype) @tag.doctype
 
+(processing_instruction) @tag.doctype
+
 (attribute_name) @attribute
 
 [
@@ -30,18 +32,8 @@
 
 (identifier) @variable
 
-(member_expression
-  property: (identifier) @property)
-
-(pair
-  key: (identifier) @property)
-
 (call_expression
   function: (identifier) @function)
-
-(call_expression
-  function: (member_expression
-    property: (identifier) @function))
 
 (pipe_call
   name: (identifier) @function)
@@ -54,6 +46,8 @@
 (string) @string
 
 (template_string) @string
+
+(escape_sequence) @string.escape
 
 (number) @number
 
@@ -74,6 +68,16 @@
 
 ((identifier) @variable.special
   (#any-of? @variable.special "this" "$event" "$any" "$implicit" "$index" "$first" "$last" "$even" "$odd" "$count" "$error" "$reset"))
+
+(member_expression
+  property: (identifier) @property)
+
+(pair
+  key: (identifier) @property)
+
+(call_expression
+  function: (member_expression
+    property: (identifier) @function))
 
 [
   "("
@@ -181,35 +185,24 @@
   "*" @punctuation.special
   (identifier) @attribute)
 
-(binding_name
-  (identifier) @attribute)
+(animation_binding
+  "@" @punctuation.special)
 
 (binding_name
-  (member_expression
-    [
-      (identifier)
-      (style_unit)
-    ] @attribute))
-
-(binding_name
-  (member_expression
-    (member_expression
-      [
-        (identifier)
-        (style_unit)
-      ] @attribute)))
-
-(binding_name
-  (member_expression
-    (member_expression
-      (member_expression
-        [
-          (identifier)
-          (style_unit)
-        ] @attribute))))
+  [
+    (identifier)
+    (style_unit)
+  ] @attribute)
 
 (class_binding
   [
     (identifier)
     (class_name)
   ] @attribute)
+
+(tagged_template
+  tag: (identifier) @function)
+
+(tagged_template
+  tag: (member_expression
+    property: (identifier) @function))
