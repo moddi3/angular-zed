@@ -233,6 +233,8 @@ export default [
 	{ fixture: "string-escapes.html", in: "title=\"A &amp; B\"", text: "&amp;", capture: "string.special" },
 	{ fixture: "svg.html", in: "[attr.xlink:href]", text: ["attr", "xlink", "href"], capture: "attribute" },
 	{ fixture: "svg.html", text: "<![CDATA[a < b]]>", capture: "string" },
+	{ fixture: "svg.html", in: "<style>{{ themeCss", text: "{{", capture: "punctuation.special" },
+	{ fixture: "svg.html", text: "themeCss", capture: "variable" },
 	{ fixture: "bindings-misc.html", text: "group-[&[data-open]]:block", capture: "attribute" },
 	{ fixture: "bindings-misc.html", in: ":block]=\"true\"", text: "true", capture: "boolean" },
 	{ fixture: "bindings-misc.html", text: "@md:flex", capture: "attribute" },
