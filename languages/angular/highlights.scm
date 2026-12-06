@@ -90,6 +90,13 @@
     (member_expression
       property: (identifier) @function)))
 
+(for_declaration
+  name: (identifier) @constant)
+
+(let_statement
+  (assignment_expression
+    name: (identifier) @constant))
+
 (arrow_function
   parameters: [
     (identifier) @variable.parameter
