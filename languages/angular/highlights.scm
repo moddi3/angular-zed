@@ -5,6 +5,8 @@
 
 (doctype) @tag.doctype
 
+(processing_instruction) @tag.doctype
+
 (attribute_name) @attribute
 
 [
@@ -13,6 +15,8 @@
   "\"\""
   (attribute_value)
 ] @string
+
+(cdata) @string
 
 (comment) @comment
 
@@ -30,18 +34,12 @@
 
 (identifier) @variable
 
-(member_expression
-  property: (identifier) @property)
-
-(pair
-  key: (identifier) @property)
-
 (call_expression
   function: (identifier) @function)
 
 (call_expression
-  function: (member_expression
-    property: (identifier) @function))
+  function: (non_null_expression
+    (identifier) @function))
 
 (pipe_call
   name: (identifier) @function)
@@ -54,6 +52,8 @@
 (string) @string
 
 (template_string) @string
+
+(escape_sequence) @string.escape
 
 (number) @number
 
@@ -74,6 +74,38 @@
 
 ((identifier) @variable.special
   (#any-of? @variable.special "this" "$event" "$any" "$implicit" "$index" "$first" "$last" "$even" "$odd" "$count" "$error" "$reset"))
+
+(member_expression
+  property: (identifier) @property)
+
+(pair
+  key: (identifier) @property)
+
+(call_expression
+  function: (member_expression
+    property: (identifier) @function))
+
+(call_expression
+  function: (non_null_expression
+    (member_expression
+      property: (identifier) @function)))
+
+(for_declaration
+  name: (identifier) @constant)
+
+(let_statement
+  (assignment_expression
+    name: (identifier) @constant))
+
+(if_reference
+  (identifier) @constant)
+
+(arrow_function
+  parameters: [
+    (identifier) @variable.parameter
+    (arrow_function_parameters
+      (identifier) @variable.parameter)
+  ])
 
 [
   "("
@@ -181,35 +213,24 @@
   "*" @punctuation.special
   (identifier) @attribute)
 
-(binding_name
-  (identifier) @attribute)
+(animation_binding
+  "@" @punctuation.special)
 
 (binding_name
-  (member_expression
-    [
-      (identifier)
-      (style_unit)
-    ] @attribute))
-
-(binding_name
-  (member_expression
-    (member_expression
-      [
-        (identifier)
-        (style_unit)
-      ] @attribute)))
-
-(binding_name
-  (member_expression
-    (member_expression
-      (member_expression
-        [
-          (identifier)
-          (style_unit)
-        ] @attribute))))
+  [
+    (identifier)
+    (style_unit)
+  ] @attribute)
 
 (class_binding
   [
     (identifier)
     (class_name)
   ] @attribute)
+
+(tagged_template
+  tag: (identifier) @function)
+
+(tagged_template
+  tag: (member_expression
+    property: (identifier) @function))

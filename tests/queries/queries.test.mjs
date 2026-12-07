@@ -49,6 +49,20 @@ test("highlights.scm uses only capture names that Zed themes style", () => {
 	assert.deepEqual([...names].filter((name) => !name.startsWith("_") && !zedCaptures.has(name)), []);
 });
 
+test("injections.scm gives each style and event attribute value one injection", () => {
+	const { stdout } = treeSitter("query", join(queries, "injections.scm"), join(fixtures, "attribute-injections.html"));
+	const matches = stdout
+		.split(/^\s*pattern: \d+$/m)
+		.slice(1)
+		.map((match) => Array.from(match.matchAll(/injection\.content, .*, text: `(.*)`$/gm), ([, text]) => text).join(""));
+	assert.deepEqual(matches, [
+		"doWork('a&amp;b')",
+		"f(&apos;a&apos;)",
+		"background: url(a.png?x=1&amp;y=2); color: red",
+		"color:red&semi;margin:0",
+	]);
+});
+
 const highlightsByFixture = new Map();
 for (const { fixture, in: context, text, capture } of expectedHighlights) {
 	const parts = [text].flat();

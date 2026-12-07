@@ -1,0 +1,5 @@
+<p>{{ x.true }}</p>
+<button (click)="x.$event()"></button>
+<p>{{ {null: 1} }}</p>
+<button (click)="$event.stopPropagation()"></button>
+<p>{{ $any(x) }}</p>

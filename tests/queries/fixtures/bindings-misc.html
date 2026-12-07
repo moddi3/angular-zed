@@ -2,3 +2,4 @@
 <input (keyup.enter)="submit()" (keydown.shift.tab)="back()" #nameInput bind-value="x" on-input="y($event)" />
 <div [ngClass]="{ active: isActive, 'is-disabled': disabled }" [ngStyle]="{ 'font-size.px': size }"></div>
 <app-host [host]="this" [arr]="[1, 2, 3]"></app-host>
+<div [class.group-[&[data-open]]:block]="true" [class.@md:flex]="wide"></div>
