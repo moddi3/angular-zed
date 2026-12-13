@@ -58,6 +58,26 @@ Zed starts Tailwind only for a fixed list of languages, and `Angular` is not on 
 
 Tailwind reads `includeLanguages` only when it starts, so restart Zed after you add them.
 
+## Language server flags
+
+List extra `ngserver` flags in `ngserver_arguments`. Then run `editor: restart language server`.
+
+```json
+{
+  "lsp": {
+    "angular-language-server": {
+      "settings": {
+        "ngserver_arguments": ["--includeCompletionsForModuleExports", "false"]
+      }
+    }
+  }
+}
+```
+
+The flags in this example make completion in expressions faster in a large project. On an Nx workspace whose TypeScript program holds 8,393 files, a completion took a median of 1,649 ms without the flags and 1,071 ms with them, over 6 requests each. The flags also turn off two features. Tag completion stops offering a component that the host component does not import yet, and the quick fix that adds the import is gone.
+
+Do not put the flags in `binary.arguments`. Zed replaces the whole command line with that list, and the server does not start.
+
 ## Status
 
 | Part | Status |
@@ -65,7 +85,7 @@ Tailwind reads `includeLanguages` only when it starts, so restart Zed after you 
 | Launcher, in [`launcher/`](launcher) | Done |
 | Rust extension, in [`src/`](src) | Done |
 | Angular highlighting, in [`languages/angular/`](languages/angular) | Done |
-| Grammar fixes, in a [fork of tree-sitter-angular](https://github.com/moddi3/tree-sitter-angular/tree/angular-zed) | Done |
+| Grammar fixes, in a [fork of tree-sitter-angular](https://github.com/moddi3/tree-sitter-angular) | Done |
 | HTML completion in Angular templates | Next |
 
 ## Development
@@ -80,7 +100,9 @@ cargo test
 
 The tests run the launcher against small fake projects. They also run a real `ngserver` session on an `ng new` 22 project. The first run builds that project in `.cache/live`. That run needs network access. On an Apple M1 it takes about 17 seconds.
 
-The query tests build tree-sitter-angular at the commit that `extension.toml` pins. They count the parse errors in every test template. They also check the color of chosen spots with the rule that Zed uses when two captures overlap.
+The query tests build tree-sitter-angular at the commit that `extension.toml` pins, as a native library and as WASM. The first WASM build downloads the WASI SDK into `~/.cache/tree-sitter`.
+
+The templates come from `test/fixtures` of that commit, which the grammar tests too. The tests parse each one and compare its error flag with the tree the grammar recorded. They check rules that must hold in every template, such as every block keyword showing as a keyword and plain text showing no color. They also check the color of chosen spots with the rule that Zed uses when two captures overlap. A template that only this extension needs goes in `tests/queries/fixtures`.
 
 `scripts/zed-sandbox.sh <project> [file[:line[:col]]]` builds the extension and opens a project in Zed Preview on macOS. Zed Preview runs with its own data dir in `/tmp/angular-zed-sandbox`, so your Zed settings and extensions stay as they are. Its first run downloads about 630 MB of build tools for the grammar into `~/.cache/tree-sitter`.
 

@@ -3,6 +3,8 @@
 
 (tag_name) @tag
 
+(erroneous_end_tag_name) @tag
+
 (doctype) @tag.doctype
 
 (processing_instruction) @tag.doctype
