@@ -13,7 +13,7 @@ function pinnedGrammar() {
 	return { repository: field("repository"), rev: field("rev") };
 }
 
-function buildOnce(output, build) {
+export function buildOnce(output, build) {
 	if (existsSync(output)) return output;
 	const partial = `${output}.partial`;
 	rmSync(partial, { recursive: true, force: true });
@@ -23,7 +23,7 @@ function buildOnce(output, build) {
 	return output;
 }
 
-function grammarSource() {
+export function grammarSource() {
 	const { repository, rev } = pinnedGrammar();
 	return buildOnce(join(cache, `angular-${rev}`), (dir) => {
 		mkdirSync(dir);
@@ -39,7 +39,7 @@ export function grammarLibrary() {
 	return buildOnce(`${source}.so`, (lib) => execFileSync(cli, ["build", "-o", lib, source], { stdio: ["ignore", "ignore", "pipe"] }));
 }
 
-function grammarWasm() {
+export function grammarWasm() {
 	const source = grammarSource();
 	return buildOnce(`${source}.wasm`, (wasm) => execFileSync(cli, ["build", "--wasm", "-o", wasm, source], { stdio: ["ignore", "ignore", "pipe"] }));
 }
