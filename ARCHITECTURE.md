@@ -78,7 +78,7 @@ When the launcher cannot start `ngserver`, it answers `initialize` itself and se
 
 The launcher runs `ngserver` as a child process and passes every message between Zed and `ngserver` through unchanged, with two exceptions. It adds a missing error message, and it answers some completion requests itself.
 
-`ngserver` handles one message at a time and cannot stop a request that it has started. Zed asks for a new completion list after each typed character and cancels the previous request. `ngserver` drops a cancelled request only while the request still waits in its queue. On a large Nx workspace, one completion after an edit took 1.5 to 5 s. The list for the last character waited behind the lists for the earlier ones.
+`ngserver` handles one message at a time and cannot stop a request that it has started. Zed asks for a new completion list after each typed character and cancels the previous request. `ngserver` drops a cancelled request only while the request still waits in its queue. On an Nx workspace whose TypeScript program holds 8,393 files, one completion after an edit took a median of 1.2 s. The list for the last character waited behind the list for the first one.
 
 ### A cancelled request gets its error message
 
@@ -89,6 +89,15 @@ The launcher runs `ngserver` as a child process and passes every message between
 `ngserver` returns every candidate at the cursor as a plain array, and Zed filters the array by the typed letters ([`completions.ts` L25-L86](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/completions.ts#L25-L86)). The relay keeps the first list that `ngserver` computes for a word. It answers the later requests in that word from the same list. In each item it moves two positions to the cursor: the end of the replaced range, and the position that `completionItem/resolve` reads.
 
 A request that arrives before the first list waits in the relay. When Zed cancels a waiting request, the relay answers the cancel itself. `ngserver` then computes one list for the word, not one list for each character.
+
+A test client typed a seven-character word into a 40 KB template of two Nx workspaces. The table gives the time from the request for the last character to its list, without the relay and with it. Each number is the median of 8 requests.
+
+| TypeScript program | 115 ms for each character | 45 ms for each character |
+| --- | --- | --- |
+| 7,516 files, Angular 21.2.6 | 1,166 ms and 0.5 ms | 1,293 ms and 700 ms |
+| 8,393 files, Angular 22.2.7 | 1,225 ms and 205 ms | 1,037 ms and 1,088 ms |
+
+The first list of a word takes as long as before. A completion with no typing after it took 943 ms and 964 ms in the first workspace, and 1,217 ms and 1,185 ms in the second.
 
 The relay reuses a list only when all of these conditions hold:
 
@@ -168,7 +177,13 @@ In tags and text, the fixes cover animation bindings, structural directive synta
 
 Elements nest as Angular nests them. A void element such as `<br>` holds no content. A start tag closes the open element that Angular's `closedByChildren` table names, as in `<option>a<option>b`. A block's `}` closes the elements left open inside the block. An end tag closes the element with the same namespace and local name, and `</ div>` closes a `div`. A `<style>` in svg or math holds interpolations, and `<svg:script>` holds raw text.
 
-The fork still differs from Angular in a few ways. It parses 48 of the 85 invalid templates in the wider set, such as `[x]="a = b"` and `(click)="a | p"`. Angular's language server reports both in Zed, so the errors still show. A few rare valid templates give error nodes. Examples are an interpolation that holds only a NUL or control character, a binding name such as `[a b]`, and `ngNonBindable` content. A few others parse with a tree unlike Angular's. A text node never holds only whitespace, while Angular keeps the spaces in `<textarea> & </textarea>` as separate pieces. The scanner can save only 1024 bytes of state, so in 85 nested custom tags whose 10-character names all differ, the innermost end tag becomes an `erroneous_end_tag`. Issue [#102](https://github.com/dlvandenberg/tree-sitter-angular/issues/102) lists every known case.
+The pinned commit sits 48 commits after that branch. Those commits hold 33 more fixes and rebuild the grammar for size. One set of expression rules serves every context, and the scanner reads the tokens that depend on context. The parser has 1,343 states, and its WASM build is 231,902 bytes. Before, the parser had 4,015 states and a build of 1,605,256 bytes. The fork's CI fails when the parser or the build exceeds a limit.
+
+The fork keeps 39,518 test templates, each with the tree that the grammar gives it and the verdict of Angular's compiler. It also keeps 4,164 edits. Each edit must parse incrementally to the same tree as a fresh parse. The query tests of the extension read the same templates.
+
+A template that is broken while you type keeps its structure in three cases. A block parameter without its `)` keeps its block. A unary operator before `**` is an error of one token. A block's `}` closes an element that is still open and marks the element with an `erroneous_end_tag`.
+
+The fork still differs from Angular in a few ways. Angular rejects 1,550 of the test templates that the grammar parses without an error, such as `[x]="a = b"` and `(click)="a | p"`. Angular's language server reports both in Zed, so the errors still show. Angular accepts 105 templates that give error nodes. Examples are a control character before the `)` of a block parameter and an incomplete expression inside an `ngNonBindable` element. A few others parse with a tree unlike Angular's. A text node never holds only whitespace, while Angular keeps the spaces in `<textarea> & </textarea>` as separate pieces. The scanner can save only 1024 bytes of state, so in 85 nested custom tags whose 10-character names all differ, an end tag becomes an `erroneous_end_tag`. The fork's [`known-differences.md`](https://github.com/moddi3/tree-sitter-angular/blob/048d58f3f0bccdda323ff8d9b065d6f56a187ebe/test/fixtures/known-differences.md) lists every template with a different verdict.
 
 Upstream's query files use Neovim-only features, so the extension writes its own queries for Zed's capture names. zed-angular's queries color every dashed tag as a type ([#76](https://github.com/nathansbradshaw/zed-angular/issues/76)) and color `*` in `a * b` as a binding. The new queries come with query tests.
 
@@ -360,6 +375,7 @@ Each row gives the decision and its evidence.
 | `ngserver` as a child process behind a relay | adopt | the relay answers while `ngserver` computes. It costs one Node process of 53 to 57 MB |
 | One completion list for each typed word | adopt | the reused list equals a fresh list in 10,169 of 10,222 checked steps |
 | Node compile cache for `ngserver` | adopt | `initialize` answered in 211 ms with a warm cache and in 363 ms without |
+| `--includeCompletionsForModuleExports false` by default | reject | it cut a completion from 1,649 ms to 1,071 ms, and it removes the quick fix that imports a component. The `ngserver_arguments` setting passes the flags |
 | Custom requests as code actions | defer | the relay does not offer them yet |
 | `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
 | tree-sitter-angular, forked at `38a8014` | adopt | the fork parses all 78 valid test templates, and upstream parses 32. Upstream has merged nothing since May 2026 |
