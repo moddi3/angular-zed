@@ -1,9 +1,12 @@
 use std::{env, fs, io, path::Path};
 use zed_extension_api::{
     self as zed, LanguageServerId, LanguageServerInstallationStatus, Result, Worktree,
+    serde_json::{self, Value},
+    settings::LspSettings,
 };
 
 const SERVER_PACKAGE: &str = "@angular/language-server";
+const SERVER_FLAGS_SETTING: &str = "ngserver_arguments";
 const SERVER_VERSION: &str = "22.3.2";
 const LAUNCHER: &str = include_str!("../launcher/launcher.mjs");
 
@@ -20,6 +23,15 @@ fn is_angular(read: impl Fn(&str) -> Option<String>) -> bool {
         || DEPENDENCY_FILES
             .iter()
             .any(|file| read(file).is_some_and(|text| text.contains("@angular/core")))
+}
+
+// Zed replaces the whole argument list with `binary.arguments`, so extra ngserver flags come from `settings`.
+fn server_flags(settings: Option<&Value>) -> Result<Vec<String>> {
+    let Some(flags) = settings.and_then(|settings| settings.get(SERVER_FLAGS_SETTING)) else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_value(flags.clone())
+        .map_err(|_| format!("the {SERVER_FLAGS_SETTING} setting must be a list of strings"))
 }
 
 fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
@@ -67,11 +79,17 @@ impl zed::Extension for AngularExtension {
         let launcher = launcher.to_string_lossy().into_owned();
         let args = if is_angular(|file| worktree.read_text_file(file).ok()) {
             install_server(id)?;
-            vec![
-                launcher,
-                worktree.root_path(),
-                work_dir.to_string_lossy().into_owned(),
+            let settings = LspSettings::for_worktree(id.as_ref(), worktree)?.settings;
+            let server_flags = server_flags(settings.as_ref())?;
+            [
+                vec![
+                    launcher,
+                    worktree.root_path(),
+                    work_dir.to_string_lossy().into_owned(),
+                ],
+                server_flags,
             ]
+            .concat()
         } else {
             vec![launcher, "--idle".to_string()]
         };
@@ -87,7 +105,32 @@ zed::register_extension!(AngularExtension);
 
 #[cfg(test)]
 mod tests {
-    use super::is_angular;
+    use super::{is_angular, server_flags};
+    use zed_extension_api::serde_json::json;
+
+    #[test]
+    fn server_flags_come_from_the_setting_in_order() {
+        let settings = json!({ "ngserver_arguments": ["--logVerbosity", "verbose"] });
+        assert_eq!(
+            server_flags(Some(&settings)),
+            Ok(vec!["--logVerbosity".to_string(), "verbose".to_string()])
+        );
+    }
+
+    #[test]
+    fn no_setting_gives_no_server_flags() {
+        assert_eq!(server_flags(None), Ok(Vec::new()));
+        assert_eq!(
+            server_flags(Some(&json!({ "other": true }))),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_setting_that_is_no_list_of_strings_is_an_error() {
+        assert!(server_flags(Some(&json!({ "ngserver_arguments": "--logVerbosity" }))).is_err());
+        assert!(server_flags(Some(&json!({ "ngserver_arguments": [1] }))).is_err());
+    }
 
     fn worktree(files: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
         let files: Vec<(String, String)> = files
