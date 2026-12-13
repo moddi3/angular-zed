@@ -41,7 +41,7 @@ Zed starts the server in five steps:
 2. The Rust code checks the worktree root for Angular. It reads `angular.json`, `package.json`, and the lockfile. If none of them mentions Angular, the extension starts the launcher in idle mode. The idle launcher answers `initialize` with no capabilities. The extension installs nothing for such a worktree.
 3. The Rust code installs the pinned `@angular/language-server` into the extension's work dir. It skips the install when `npm_package_installed_version` already reports the pinned version.
 4. The Rust code writes the launcher script into the work dir from an embedded copy and returns `node launcher.mjs` with the project root and the work dir.
-5. The launcher resolves `@angular/core` and `typescript` from your project and starts `ngserver` with the right arguments.
+5. The launcher resolves `@angular/core` and `typescript` from your project and starts `ngserver` as a child process with the right arguments. It then [relays every message](#the-launcher-relays-messages-and-reuses-one-completion-list) between Zed and `ngserver`.
 
 Zed shows "Failed to run angular-language-server" in the status bar when the extension returns an error. A test build that returned an error in a plain project showed that message in Zed Preview 1.32.0. The idle launcher avoids the message. It costs one Node process of about 46 MB.
 
@@ -73,6 +73,46 @@ Reading the three `package.json` files directly took 0.1 to 0.26 ms in Node, aga
 The first plan for this split also carried the package manager, the workspace kind, `inlineStyleLanguage`, and the list of tsconfig files. Nothing can use them. Node resolution already handles npm and pnpm layouts. `ngserver` finds tsconfig files itself. Zed always injects CSS into inline styles, so `inlineStyleLanguage` has no effect on highlighting.
 
 When the launcher cannot start `ngserver`, it answers `initialize` itself and sends one `window/showMessage` that says what to fix. `ngserver` itself prints a stack trace when it cannot resolve TypeScript or the language service ([`banner.ts` L28-L37](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/banner.ts#L28-L37)). zed-angular users hit that crash in [#14](https://github.com/nathansbradshaw/zed-angular/issues/14) and [#92](https://github.com/nathansbradshaw/zed-angular/issues/92).
+
+## The launcher relays messages and reuses one completion list
+
+The launcher runs `ngserver` as a child process and passes every message between Zed and `ngserver` through unchanged, with two exceptions. It adds a missing error message, and it answers some completion requests itself.
+
+`ngserver` handles one message at a time and cannot stop a request that it has started. Zed asks for a new completion list after each typed character and cancels the previous request. `ngserver` drops a cancelled request only while the request still waits in its queue. On a large Nx workspace, one completion after an edit took 1.5 to 5 s. The list for the last character waited behind the lists for the earlier ones.
+
+### A cancelled request gets its error message
+
+`ngserver` answers a request that Zed cancelled in the queue with error `-32800` ([`session.ts` L135-L149](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L135-L149)). The answer reaches the wire without the `message` field that JSON-RPC requires. The relay adds the field.
+
+### One list serves a whole word
+
+`ngserver` returns every candidate at the cursor as a plain array, and Zed filters the array by the typed letters ([`completions.ts` L25-L86](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/completions.ts#L25-L86)). The relay keeps the first list that `ngserver` computes for a word. It answers the later requests in that word from the same list. In each item it moves two positions to the cursor: the end of the replaced range, and the position that `completionItem/resolve` reads.
+
+A request that arrives before the first list waits in the relay. When Zed cancels a waiting request, the relay answers the cancel itself. `ngserver` then computes one list for the word, not one list for each character.
+
+The relay reuses a list only when all of these conditions hold:
+
+- The document is open with language id `html`.
+- Every item replaces the word that ends at the cursor, and every item resolves at the cursor.
+- No item is a tag name or an attribute name.
+- Each edit since the first list added or deleted one identifier character at the end of the word.
+- The word is not a keyword of Angular expressions, such as `null`, `this`, or `typeof` ([`lexer.ts` L30-L45](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/compiler/src/expression_parser/lexer.ts#L30-L45)).
+
+A request that fails a condition goes to `ngserver`. The relay also drops the list after any other edit, after any other notification from Zed, and after any `angular/` notification from `ngserver`, such as a project reload.
+
+A test client checked these conditions against `ngserver` 22.3.2. It typed 85 words into 48 template positions and asked `ngserver` for a fresh list after each character. The conditions allow a reused list in 10,222 of the 17,952 steps. The reused list equals the fresh list in 10,169 of them. In the other 53 steps the two lists differ only in `false`, `null`, `true`, and `undefined`. `ngserver` leaves these four out when the word equals a template variable, and the reused list does not follow that. The extension accepts this difference.
+
+The same client found the reason for the third condition. A tag or attribute name selects directives, so the list changes with the typed word. `<input ngModel` adds `[ngModelOptions]` and 16 more items to the list that `<input ngM` gets. With that condition removed, the reused list was wrong in 161 of 3,276 attribute steps in a component that imports `CommonModule` and `FormsModule`. It was wrong in 16 of 1,408 tag steps, at `svg`, `math`, `script`, and `style`.
+
+`ngserver` reads only the document and the position of a completion request. It adds `additionalTextEdits` and `command` only in `completionItem/resolve` ([`completions.ts` L139-L140](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/handlers/completions.ts#L139-L140)). The relay therefore has no rule for trigger characters or for those two fields.
+
+The check has two limits. It ran on language service 22.3.2, and a project that installs an older `@angular/language-service` runs that copy. A file that changes on disk while you type a word does not drop the list, so the list can be stale until the word ends.
+
+The relay is one more Node process. It used 53 to 57 MB of resident memory in 3 runs on `ng new` 22.
+
+### Node caches the server's compiled code
+
+The launcher sets `NODE_COMPILE_CACHE` for `ngserver` to the `compile-cache` directory in the work dir. Node 22.1 and later write compiled code there when the server exits and read it at the next start. An older Node ignores the variable. On `ng new` 22 with Node 26.15.0, a warm cache cut the time from process start to the `initialize` answer from 363 ms (350 to 402) to 211 ms (202 to 224). The first template diagnostic arrived after 1.30 s (1.26 to 1.36), down from 1.48 s (1.46 to 1.55). Each figure is the median and range of 10 runs, and the two sides alternated run by run. The cache took 14 MB.
 
 ## One language server release serves every project
 
@@ -211,7 +251,7 @@ The extension adds no linter. The oxc extension already runs oxlint on `.ts` fil
 
 Zed sends rename to the first capable server in your `language_servers` order ([`project.rs` L4874-L4919](https://github.com/zed-industries/zed/blob/bbe809954bc3af6cd90af1c115025d1d57c03568/crates/project/src/project.rs#L4874-L4919)). If vtsls comes first, a rename in a `.ts` file skips templates ([#19](https://github.com/nathansbradshaw/zed-angular/issues/19)). `ngserver` uses Angular's rename, which also covers templates. It turns rename off in projects that do not use strict templates. An extension cannot set the default order.
 
-Zed gives extensions no commands and no way to send custom LSP requests ([zed#18043](https://github.com/zed-industries/zed/issues/18043)). `ngserver` serves "go to component", "go to template", and "view type-check block" only as custom requests. A later version of the launcher could relay messages to `ngserver` and offer these as code actions. Each action would run through `workspace/executeCommand` and open the file with `window/showDocument`. Both are standard requests that Zed supports. The same relay could turn `angular/projectLoadingStart` into a `$/progress` indicator ([#2](https://github.com/nathansbradshaw/zed-angular/issues/2)). The relay waits for a latency measurement.
+Zed gives extensions no commands and no way to send custom LSP requests ([zed#18043](https://github.com/zed-industries/zed/issues/18043)). `ngserver` serves "go to component", "go to template", and "view type-check block" only as custom requests. The launcher already relays every message, so a later version could offer these as code actions. Each action would run through `workspace/executeCommand` and open the file with `window/showDocument`. Both are standard requests that Zed supports. The same relay could turn `angular/projectLoadingStart` into a `$/progress` indicator ([#2](https://github.com/nathansbradshaw/zed-angular/issues/2)).
 
 ## Why Angular does not run inside vtsls
 
@@ -317,7 +357,10 @@ Each row gives the decision and its evidence.
 | Language id `html` for every template | adopt | the #89 tests above |
 | `ngserver` 21 as a fallback server | defer | `ngserver` 22 served an Angular 21 project correctly in 4 runs |
 | Angular plugin inside vtsls | reject | cannot serve a template before a `.ts` file opens. Uses up to 1.0 GB more than the chosen design |
-| Relay for custom requests | defer | needs a latency measurement first |
+| `ngserver` as a child process behind a relay | adopt | the relay answers while `ngserver` computes. It costs one Node process of 53 to 57 MB |
+| One completion list for each typed word | adopt | the reused list equals a fresh list in 10,169 of 10,222 checked steps |
+| Node compile cache for `ngserver` | adopt | `initialize` answered in 211 ms with a warm cache and in 363 ms without |
+| Custom requests as code actions | defer | the relay does not offer them yet |
 | `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
 | tree-sitter-angular, forked at `38a8014` | adopt | the fork parses all 78 valid test templates, and upstream parses 32. Upstream has merged nothing since May 2026 |
 | New highlight queries with tests | adopt | zed-angular's queries mislabel tags and operators |
@@ -344,4 +387,5 @@ The benchmark client has not run Zed itself. A scripted test run in Zed has to a
 - Which `file_types` globs does Zed accept for templates such as `src/app/**/*.html`?
 - Does Zed's Prettier format `app.html` with the `angular` parser from the project's `.prettierrc`?
 - Does `angular-oxfmt` format templates on save when you set it as the `formatter`?
+- Does the `ngserver` child process stay hidden on Windows? The launcher sets `windowsHide`, and no test has run on Windows.
 - Does a system Node older than 22.22.3, which Zed accepts, start `ngserver` 22? The server's `engines` field excludes it.

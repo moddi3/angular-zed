@@ -5,8 +5,8 @@ import { pathToFileURL } from "node:url";
 export const uri = (path) => pathToFileURL(path).href;
 
 export class Client {
-	constructor(command, args, { cwd } = {}) {
-		this.proc = spawn(command, args, { cwd, stdio: ["pipe", "pipe", "pipe"] });
+	constructor(command, args, { cwd, env } = {}) {
+		this.proc = spawn(command, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
 		this.nextId = 1;
 		this.pending = new Map();
 		this.notifications = [];

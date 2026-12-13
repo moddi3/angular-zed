@@ -26,6 +26,45 @@ function buildLiveProject() {
 
 before(buildLiveProject);
 
+test("ngserver's list for a word answers the characters typed while it was computing", { timeout: 120_000 }, async (t) => {
+	const template = join(project, "src/app/bench/named-card.html");
+	const document = { uri: uri(template) };
+	const text = `${readFileSync(template, "utf8")}<p>{{  }}</p>\n`;
+	const line = text.split("\n").length - 2;
+	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project });
+	t.after(() => client.kill());
+
+	await client.initialize(project);
+	client.notify("textDocument/didOpen", { textDocument: { ...document, languageId: "html", version: 1, text } });
+	await client.notification("textDocument/publishDiagnostics", (params) => params.uri === document.uri && params.diagnostics.length > 0, 60_000);
+
+	let version = 1;
+	let character = 6;
+	const complete = () => {
+		const id = client.nextId;
+		const answer = client.request("textDocument/completion", { textDocument: document, position: { line, character } }, 60_000);
+		return { id, answer: answer.catch((error) => error) };
+	};
+	const typed = [];
+	for (const letter of "use") {
+		if (typed.length > 0) client.notify("$/cancelRequest", { id: typed.at(-1).id });
+		const range = { start: { line, character }, end: { line, character } };
+		client.notify("textDocument/didChange", { textDocument: { ...document, version: ++version }, contentChanges: [{ range, text: letter }] });
+		character += 1;
+		typed.push(complete());
+	}
+	const [, superseded, last] = await Promise.all(typed.map((request) => request.answer));
+	assert.deepEqual([superseded.code, superseded.message], [-32800, "Request cancelled"]);
+	const user = last.find((item) => item.label === "user");
+	assert.deepEqual(user.textEdit.range, { start: { line, character: 6 }, end: { line, character: 9 } });
+
+	client.notify("workspace/didChangeConfiguration", { settings: {} });
+	assert.deepEqual(last, await complete().answer);
+	const resolved = await client.request("completionItem/resolve", user);
+	assert.match(resolved.detail, /NamedCard\.user: BenchUser/);
+	assert.equal((await client.shutdown()).code, 0);
+});
+
 test("ngserver answers on a template opened before its component", { timeout: 120_000 }, async (t) => {
 	const template = join(project, "src/app/bench/named-card.html");
 	const component = join(project, "src/app/bench/named-card.ts");
