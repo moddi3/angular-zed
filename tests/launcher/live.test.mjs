@@ -138,7 +138,8 @@ const cardTemplate = '<x-badge [count]="label" />\n@if (label) {\n\t<b>{{ label 
 // Two applications under a root config that has no `files` or `include`, so the root config includes every template.
 // `root` and `app` are their Angular options. An application's options reach its project along two `extends`,
 // one of them a list. With `fromPackage` they come from a package that the list names.
-function buildMonorepo(dependencies, { root, app, fromPackage = false }) {
+// The badge of an application has an inline template unless `inline` is false.
+function buildMonorepo(dependencies, { root, app, fromPackage = false, inline = true }) {
 	const workspace = realpathSync(mkdtempSync(join(tmpdir(), "angular-zed-monorepo-")));
 	const write = (path, content) => {
 		mkdirSync(dirname(join(workspace, path)), { recursive: true });
@@ -152,10 +153,12 @@ function buildMonorepo(dependencies, { root, app, fromPackage = false }) {
 		if (fromPackage) write(`apps/${name}/node_modules/shared-config/tsconfig.json`, { angularCompilerOptions: app });
 		write(`apps/${name}/tsconfig.json`, { extends: ["./tsconfig.angular.json"], compilerOptions, files: [], references: [{ path: "./tsconfig.app.json" }] });
 		write(`apps/${name}/tsconfig.app.json`, { extends: "./tsconfig.json", compilerOptions: { types: [] }, include: ["src/**/*.ts"] });
+		const badgeTemplate = inline ? 'template: "{{ count() }}"' : 'templateUrl: "./badge.html"';
 		write(
 			`apps/${name}/src/badge.ts`,
-			'import { Component, input } from "@angular/core";\n\n@Component({ selector: "x-badge", template: "{{ count() }}" })\nexport class Badge {\n\treadonly count = input(0);\n}\n',
+			`import { Component, input } from "@angular/core";\n\n@Component({ selector: "x-badge", ${badgeTemplate} })\nexport class Badge {\n\treadonly count = input(0);\n}\n`,
 		);
+		if (!inline) write(`apps/${name}/src/badge.html`, "{{ count() }}\n");
 		write(
 			`apps/${name}/src/card.ts`,
 			'import { Component } from "@angular/core";\nimport { Badge } from "./badge";\n\n@Component({ selector: "x-card", imports: [Badge], templateUrl: "./card.html" })\nexport class Card {\n\tlabel = "card";\n}\n',
@@ -227,9 +230,16 @@ const angular22 = { angular: 22, dependencies: () => project, languageService: "
 const angular21Strict = { angular: 21, dependencies: () => angular21, languageService: "21.2.6", root: { strictTemplates: true } };
 const angular21Alone22 = { angular: 21, dependencies: () => angular21Alone, languageService: "22.3.2", root: { strictTemplates: true } };
 const forced = ["--forceStrictTemplates"];
-// [Angular with its language service and the options of the root config, Angular options of the application, whether they come from a package, ngserver flags, outcome]
+// Each root config here checks templates strictly. An application that turns `strictTemplates` off is told to check
+// strictly too, unless one of its files has an inline template, which the strict check would answer differently.
+const noInlineTemplate = { inline: false };
+// [Angular with its language service and the options of the root config, Angular options of the application, whether they come from a package, ngserver flags, outcome, layout of the application]
 const cases = [
 	[angular22, strictOff, false, [], "refusedFromConfigs"],
+	[angular22, strictOff, false, [], "scoped", noInlineTemplate],
+	[angular22, strictOff, true, [], "refusedAfterOpen", noInlineTemplate],
+	[angular21Strict, strictOff, false, [], "scoped", noInlineTemplate],
+	[angular21Alone22, strictOff, false, [], "scoped", noInlineTemplate],
 	[angular22, strictOff, false, forced, "scoped"],
 	[angular22, strictOff, true, [], "refusedAfterOpen"],
 	[angular22, strictOff, true, forced, "scoped"],
@@ -243,8 +253,8 @@ const cases = [
 ];
 
 // Opens the template of one application and asks inside its `@if` block. Returns the projects that tsserver created.
-async function firstTemplate(t, { dependencies, languageService, root }, { app, fromPackage }, editorOptions) {
-	const { client, workspace, card, loaded, insideBlock } = openMonorepo(t, dependencies(), { root, app, fromPackage }, editorOptions);
+async function firstTemplate(t, { dependencies, languageService, root }, application, editorOptions) {
+	const { client, workspace, card, loaded, insideBlock } = openMonorepo(t, dependencies(), { root, ...application }, editorOptions);
 
 	await client.initialize(workspace);
 	client.open(card("shop", "html"), "html");
@@ -258,14 +268,47 @@ async function firstTemplate(t, { dependencies, languageService, root }, { app, 
 	return created;
 }
 
-for (const [layout, app, fromPackage, args, outcome] of cases) {
+for (const [layout, app, fromPackage, args, outcome, application = {}] of cases) {
 	const flags = args.length ? ` and ${args.join(" ")}` : "";
 	const source = fromPackage ? " from a package" : "";
+	const templates = application.inline === false ? " and no inline template" : "";
 	const { title, loaded } = outcomes[outcome];
-	test(`Angular ${layout.angular} under language service ${layout.languageService} with ${JSON.stringify(app)}${source}${flags}: a template ${title} and answers inside a block`, { timeout: 120_000 }, async (t) => {
-		assert.deepEqual(await firstTemplate(t, layout, { app, fromPackage }, { args }), loaded);
+	test(`Angular ${layout.angular} under language service ${layout.languageService} with ${JSON.stringify(app)}${source}${flags}${templates}: a template ${title} and answers inside a block`, { timeout: 120_000 }, async (t) => {
+		assert.deepEqual(await firstTemplate(t, layout, { app, fromPackage, ...application }, { args }), loaded);
 	});
 }
+
+// What ngserver answers for a template and its component in an application that is told to check strictly:
+// the diagnostics of both files, and hover and definition inside a block. The component is opened first,
+// so the project of the application exists before the template does.
+async function answersOfShop(t, env) {
+	const { client, workspace, card, loaded, insideBlock } = openMonorepo(t, project, { root: {}, app: strictOff, inline: false }, { env });
+	const diagnosticsOf = async (extension, some) => {
+		const published = await client.notification("textDocument/publishDiagnostics", (params) => params.uri === uri(card("shop", extension)) && some(params.diagnostics), 60_000);
+		return published.diagnostics.map(({ range, code, message }) => ({ range, code, message }));
+	};
+
+	await client.initialize(workspace);
+	client.open(card("shop", "ts"), "typescript");
+	const component = await diagnosticsOf("ts", () => true);
+	client.open(card("shop", "html"), "html");
+	const template = await diagnosticsOf("html", (diagnostics) => diagnostics.length > 0);
+	const { hover, definition } = await insideBlock("shop");
+	const created = loaded();
+	assert.equal((await client.shutdown()).code, 0);
+	return { created, answers: { component, template, hover, definition: definition.map((target) => target.slice(uri(workspace).length)) } };
+}
+
+test("an application that is told to check strictly answers as it does without the setting, from its own project", { timeout: 120_000 }, async (t) => {
+	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...settingOff } = process.env;
+	const without = await answersOfShop(t, settingOff);
+	const withSetting = await answersOfShop(t, scopeSetting);
+
+	assert.match(without.answers.template[0].message, /'string' is not assignable to type 'number'/);
+	assert.deepEqual(withSetting.answers, without.answers);
+	assert.deepEqual(without.created, [...applicationOnly, "tsconfig.json"]);
+	assert.deepEqual(withSetting.created, applicationOnly);
+});
 
 test("under an application that turns strictTemplates off, a template creates the projects it creates without the setting", { timeout: 120_000 }, async (t) => {
 	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...settingOff } = process.env;

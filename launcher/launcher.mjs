@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -170,6 +170,9 @@ function configFolder(fileName) {
 	return undefined;
 }
 
+// The name under which ngserver loads the Angular language service as a plugin of tsserver (server/src/server.ts).
+const ANGULAR_PLUGIN = "@angular/language-service";
+
 // The Angular language service reports this suggestion among the option diagnostics of a project:
 // "Some language features are not available. To access all features, enable `strictTemplates`".
 // It is `ngErrorCode(ErrorCode.SUGGEST_STRICT_TEMPLATES)` in packages/compiler-cli/src/ngtsc/diagnostics.
@@ -211,20 +214,43 @@ function extendedConfig(from, value) {
 	return `${path}.json`;
 }
 
-// The Angular options of a config as `readConfiguration` (packages/compiler-cli/src/perform_compile.ts) merges them
-// along `extends`: a config over what it extends, and a later entry of a list over an earlier one.
-function angularOptions(file, config, chain = []) {
+// What `pick` takes from a config, merged along `extends`: a config over what it extends, and a later entry of a list
+// over an earlier one.
+function alongExtends(file, config, pick, chain = []) {
 	if (chain.includes(file)) throw new Error(`${file} extends itself`);
 	const inherited = (config.extends ? [config.extends].flat() : []).map((value) => {
 		const parent = extendedConfig(file, value);
-		return angularOptions(parent, readConfig(parent), [...chain, file]);
+		return alongExtends(parent, readConfig(parent), pick, [...chain, file]);
 	});
-	return Object.assign({}, ...inherited, config.angularCompilerOptions ?? config.bazelOptions?.angularCompilerOptions);
+	return Object.assign({}, ...inherited, pick(config));
 }
 
-// Whether the config files settle that no project of a folder type-checks template bodies, by the table above.
-// tsserver can serve a component from the folder's tsconfig.json or from any config that it references,
-// directly or through another one, so each of them must leave the bodies unchecked.
+// The Angular options of a config as `readConfiguration` (packages/compiler-cli/src/perform_compile.ts) merges them.
+const angularOptions = (file, config) => alongExtends(file, config, (own) => own.angularCompilerOptions ?? own.bazelOptions?.angularCompilerOptions);
+
+// `files`, `include` and `exclude` of a config. TypeScript takes each of them from the nearest config that sets it
+// (`applyExtendedConfig` in src/compiler/commandLineParser.ts).
+const fileSpecs = (file, config) => alongExtends(file, config, (own) => Object.fromEntries(["files", "include", "exclude"].filter((key) => own[key]).map((key) => [key, own[key]])));
+
+// The folder's tsconfig.json and every config that it references, directly or through another one, each with
+// its Angular options. tsserver can serve a component of the folder from the project of any of them.
+function configsOf(folder) {
+	const files = [join(folder, "tsconfig.json")];
+	const configs = [];
+	for (const file of files) {
+		const config = readConfig(file);
+		configs.push({ file, config, angular: angularOptions(file, config) });
+		for (const { path } of config.references ?? []) {
+			const referenced = resolve(dirname(file), path);
+			const next = referenced.endsWith(".json") ? referenced : join(referenced, "tsconfig.json");
+			if (!files.includes(next)) files.push(next);
+		}
+	}
+	return configs;
+}
+
+// Whether the config files settle that no project of a folder type-checks template bodies, by the table above:
+// each config of the folder must leave the bodies unchecked.
 // False when a file is missing or is not JSON, when `extendedConfig` throws, and under release 15,
 // which follows no list in `extends`. The wrapper then decides after the scoped open, as it does
 // when the language service sets `strictTemplates` itself.
@@ -233,19 +259,72 @@ function configsLeaveBodiesUnchecked(folder, languageServiceVersion) {
 	const unchecked = ({ strictTemplates, fullTemplateTypeCheck }) =>
 		major === 22 ? strictTemplates === false : major >= 16 && major <= 21 && !strictTemplates && !fullTemplateTypeCheck;
 	try {
-		const files = [join(folder, "tsconfig.json")];
-		for (const file of files) {
-			const config = readConfig(file);
-			if (!unchecked(angularOptions(file, config))) return false;
-			for (const { path } of config.references ?? []) {
-				const referenced = resolve(dirname(file), path);
-				const next = referenced.endsWith(".json") ? referenced : join(referenced, "tsconfig.json");
-				if (!files.includes(next)) files.push(next);
-			}
-		}
-		return true;
+		return configsOf(folder).every(({ angular }) => unchecked(angular));
 	} catch {
 		return false;
+	}
+}
+
+// A file name or an `include` pattern that ends in an extension other than `.html` names no template.
+const NAMES_NO_TEMPLATE = /\.(?!html$)[a-z0-9]+$/i;
+const SOURCE_FILE = /(?<!\.d)\.[cm]?tsx?$/;
+// A `template` whose value is a string. The compiler maps the checks of such a template into the TypeScript file
+// (`extractTemplate` in packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts). A template that
+// an expression computes has no place in a file, and the language service reports nothing for it.
+const INLINE_TEMPLATE = /(?<![\w$.])(?:template|"template"|'template')\s*:\s*[^\sA-Za-z_$]/;
+
+// Whether a TypeScript file below a folder may hold such a template. A link counts as one, because it can lead to any file.
+function hasInlineTemplate(folder) {
+	for (const entry of readdirSync(folder, { withFileTypes: true })) {
+		if (entry.name === "node_modules") continue;
+		const path = join(folder, entry.name);
+		if (entry.isDirectory()) {
+			if (hasInlineTemplate(path)) return true;
+		} else if (!entry.isFile() || (SOURCE_FILE.test(entry.name) && INLINE_TEMPLATE.test(readFileSync(path, "utf8")))) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// The configs of a folder whose projects the launcher tells to check templates strictly. Their own options leave
+// template bodies unchecked, so the templates of the folder would otherwise stay on the config above the folder.
+// Empty unless the files settle each point below. Under them a template of the folder gets the diagnostics, hovers
+// and definitions that it has without the scope, and no TypeScript file of the folder gets a new diagnostic.
+//   - Without the scope, the config above the folder serves the templates of the folder. TypeScript 5.6 and later
+//     look above the folder, because no config of the folder includes a template. The config above has no `files`,
+//     `include` or `exclude`, so it includes every template below it.
+//   - That config checks strictly. Its `strictTemplates` is true. Under release 22 the key can also be absent,
+//     with an `@angular/core` of 22 or later, for which the language service leaves an absent key alone.
+//   - No TypeScript file of the folder has an inline template, or host bindings under `typeCheckHostBindings`.
+//     A project of the folder answers for these files too, and the strict check would report new errors in them.
+//   - Before release 22 no config of the folder sets `fullTemplateTypeCheck` to false, which is an error next to
+//     a true `strictTemplates`.
+// `versions` holds the versions of the language service, of TypeScript, and of the `@angular/core` that ngserver is told.
+function strictConfigs(folder, { languageService, typescript, core }) {
+	const major = parseInt(languageService, 10);
+	try {
+		if (!meetsMinimum(typescript, "5.6") || !configsLeaveBodiesUnchecked(folder, languageService)) return [];
+		const configs = configsOf(folder);
+		const namesNoTemplate = ({ files, include }) => (files ?? include) !== undefined && [...(files ?? []), ...(include ?? [])].every((spec) => NAMES_NO_TEMPLATE.test(spec));
+		if (!configs.every(({ file, config }) => namesNoTemplate(fileSpecs(file, config)))) return [];
+		if (configs.some(({ angular }) => angular.typeCheckHostBindings || (major < 22 && angular.fullTemplateTypeCheck === false))) return [];
+
+		const above = configFolder(folder);
+		if (above === undefined) return [];
+		for (let between = dirname(folder); between !== above; between = dirname(between)) {
+			if (existsSync(join(between, "jsconfig.json"))) return [];
+		}
+		const file = join(above, "tsconfig.json");
+		const config = readConfig(file);
+		if (Object.keys(fileSpecs(file, config)).length > 0) return [];
+		const { strictTemplates } = angularOptions(file, config);
+		const coreAbove = findPackage("@angular/core", "@angular/core/package.json", above)?.version ?? core;
+		if (strictTemplates !== true && !(major === 22 && strictTemplates === undefined && parseInt(coreAbove, 10) >= 22)) return [];
+
+		return hasInlineTemplate(folder) ? [] : configs.map((each) => each.file);
+	} catch {
+		return [];
 	}
 }
 
@@ -268,17 +347,39 @@ function configsLeaveBodiesUnchecked(folder, languageServiceVersion) {
 // The relay decides first, from the config files, where they settle the answer (`configsLeaveBodiesUnchecked`).
 // It then opens no component, so the wrapper passes no folder and tsserver loads no project of the component.
 //
+// Some folders leave template bodies unchecked while the config above them checks their templates strictly.
+// `strictConfigs` names the configs of such a folder. The wrapper tells the Angular plugin of their projects to check
+// strictly, so a template of the folder keeps the scope and the check that it has without the scope.
+//
 // The relay hears what the wrapper does:
 //   { scoping: boolean }           whether the wrapper is in place, so the relay holds components only then
 //   { refused: { template, root } } this template and later ones under `root` are opened as ngserver asked
-function scopeTemplates({ tsserverlibrary, languageService }) {
+function scopeTemplates({ tsserverlibrary, ...versions }) {
 	const report = (message) => process.send(message, () => {});
-	const { ProjectService, ProjectKind } = require(tsserverlibrary).server ?? {};
+	const { ProjectService, ProjectKind, Project } = require(tsserverlibrary).server ?? {};
 	const methods = ProjectService?.prototype;
 	const open = methods?.openClientFile;
+	const enable = Project?.prototype?.enableProxy;
 	const complete = ["getScriptInfo", "findProject", "closeClientFile"].every((name) => typeof methods?.[name] === "function");
-	if (typeof open !== "function" || open.length !== 4 || !complete || !suggestionCoversUncheckedBodies(languageService)) return;
+	if (typeof open !== "function" || open.length !== 4 || typeof enable !== "function" || !complete || !suggestionCoversUncheckedBodies(versions.languageService)) return;
 	const refused = new Set();
+
+	// tsserver creates the language service of a plugin in `Project.enableProxy`, each time it loads the config of
+	// a project, and passes the configuration that ngserver set for the plugin. `--forceStrictTemplates` is the key
+	// `forceStrictTemplates` of that configuration, which the Angular language service reads for each project
+	// (`parseNgCompilerOptions` in packages/language-service/src/language_service.ts).
+	const strict = (project, plugin) => {
+		try {
+			if (plugin.name !== ANGULAR_PLUGIN || plugin.forceStrictTemplates === true || project.projectKind !== ProjectKind.Configured) return false;
+			const config = pathKey(resolve(project.getConfigFilePath()));
+			return strictConfigs(configFolder(config), versions).some((file) => pathKey(file) === config);
+		} catch {
+			return false;
+		}
+	};
+	Project.prototype.enableProxy = function (factory, plugin) {
+		return enable.call(this, factory, strict(this, plugin) ? { ...plugin, forceStrictTemplates: true } : plugin);
+	};
 
 	// The project is the one ngserver picks after `openClientFile` in `onDidOpenTextDocument` (server/src/session.ts),
 	// and `getTcb` is how ngserver tells the Angular language service from the one of TypeScript.
@@ -304,6 +405,7 @@ function scopeTemplates({ tsserverlibrary, languageService }) {
 			// A config from above the root means that this TypeScript no longer stops the search there.
 			if (config && !resolve(config).startsWith(resolve(root) + sep)) {
 				methods.openClientFile = open;
+				Project.prototype.enableProxy = enable;
 				report({ scoping: false });
 				return result;
 			}
@@ -606,7 +708,8 @@ function forwardTo(sink, source, backlog = 0) {
 //   held: path of the component -> { uri, path, reread }
 // It opens the component with its text on disk before the template, reads it again when the file changes,
 // and closes it after the template. It holds no component under a folder in `refusedRoots`: one whose configs
-// leave template bodies unchecked (`uncheckedByConfig`), or one that the wrapper refused.
+// leave template bodies unchecked and get no strict check from the wrapper (`uncheckedByConfig`), or one that
+// the wrapper refused.
 // A component that the editor has open keeps the editor's text.
 // When the editor closes it, ngserver gets the text on disk in place of the `didClose`.
 // ngserver publishes diagnostics only for open files and publishes nothing when a file closes, so its diagnostics
@@ -848,12 +951,13 @@ function main([projectRoot, workDir, ...extraArgs]) {
 	const stdio = ["pipe", "pipe", "inherit"];
 	const preload = {};
 	if (env[REUSE_SETTING] !== "0") preload.reuse = true;
+	const { typescript, languageService, angularCore } = outcome.plan;
+	const versions = { languageService: languageService.version, typescript: typescript.version, core: angularCore.version };
 	// `--tsdk` makes ngserver load a TypeScript that the plan does not know.
 	if (env[SCOPE_SETTING] === "1" && !extraArgs.includes("--tsdk")) {
-		const { typescript, languageService } = outcome.plan;
 		const location = resolve(typescript.from === "project" ? projectRoot : workDir);
 		const tsserverlibrary = require.resolve("typescript/lib/tsserverlibrary", { paths: [location] });
-		preload.scope = { tsserverlibrary, languageService: languageService.version };
+		preload.scope = { tsserverlibrary, ...versions };
 	}
 	if (Object.keys(preload).length > 0 && process.allowedNodeEnvironmentFlags.has("--import")) {
 		env[PRELOAD] = JSON.stringify(preload);
@@ -861,8 +965,16 @@ function main([projectRoot, workDir, ...extraArgs]) {
 		// The scope reports to the relay over this channel.
 		if (preload.scope) stdio.push("ipc");
 	}
-	// The flag turns the check of template bodies on, whatever the configs say.
-	const uncheckedByConfig = (folder) => !extraArgs.includes("--forceStrictTemplates") && configsLeaveBodiesUnchecked(folder, outcome.plan.languageService.version);
+	// The flag turns the check of template bodies on, whatever the configs say. So does the wrapper for a folder
+	// whose configs `strictConfigs` names. That answer is kept, because it takes a read of every source file of the folder.
+	const strictFolders = new Set();
+	const uncheckedByConfig = (folder) => {
+		if (extraArgs.includes("--forceStrictTemplates") || strictFolders.has(folder)) return false;
+		if (!configsLeaveBodiesUnchecked(folder, versions.languageService)) return false;
+		if (strictConfigs(folder, versions).length === 0) return true;
+		strictFolders.add(folder);
+		return false;
+	};
 	relay(spawn(process.execPath, ngserver, { env, stdio, windowsHide: true }), uncheckedByConfig);
 }
 

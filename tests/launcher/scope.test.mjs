@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { after, test } from "node:test";
@@ -21,21 +21,31 @@ let projects = 0;
 
 // An editor on a copy of the `scoped` fixture, served by the fake ngserver and the fake TypeScript in it.
 // `setting` is the `template_project_scope` setting. `angular` replaces the config of the application,
-// `configs` adds files next to it, and `languageService` installs a language service of that version in the project.
+// `configs` adds files next to it, `root` replaces the config of the root, and `languageService` installs
+// a language service of that version in the project. `installed` gives a package of the project another version,
+// and `linked` names a link in the application to its `src` folder.
 // `lateDiagnostics` makes the server keep its diagnostics until `fake/flush`.
-async function start(t, { setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, languageService, lateDiagnostics = false } = {}) {
+async function start(
+	t,
+	{ setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, root, languageService, installed = {}, linked, lateDiagnostics = false } = {},
+) {
 	const project = join(scratch, folder);
 	cpSync(join(fixtures, "scoped"), project, { recursive: true });
 	if (angular !== undefined) writeFileSync(join(project, "apps/shop/tsconfig.json"), typeof angular === "string" ? angular : JSON.stringify({ files: [], angularCompilerOptions: angular }));
+	if (root !== undefined) writeFileSync(join(project, "tsconfig.json"), JSON.stringify(root));
 	for (const [name, content] of Object.entries(configs)) {
 		mkdirSync(dirname(join(project, "apps/shop", name)), { recursive: true });
 		writeFileSync(join(project, "apps/shop", name), typeof content === "string" ? content : JSON.stringify(content));
 	}
+	const install = (name, version) => {
+		mkdirSync(join(project, "node_modules", name), { recursive: true });
+		writeFileSync(join(project, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "./index.js" }));
+	};
+	for (const [name, version] of Object.entries(installed)) install(name, version);
+	if (linked) symlinkSync(join(project, "apps/shop/src"), join(project, "apps/shop", linked));
 	if (languageService) {
-		const installed = join(project, "node_modules/@angular/language-service");
-		mkdirSync(installed, { recursive: true });
-		writeFileSync(join(installed, "package.json"), JSON.stringify({ name: "@angular/language-service", version: languageService, main: "./index.js" }));
-		writeFileSync(join(installed, "index.js"), "");
+		install("@angular/language-service", languageService);
+		writeFileSync(join(project, "node_modules/@angular/language-service/index.js"), "");
 	}
 	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ...env } = process.env;
 	if (setting) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "1";
@@ -62,6 +72,8 @@ async function start(t, { setting = true, typescript = "", args = [], folder = `
 		closed: async () => (await client.request("fake/closed")).map(name),
 		// The configs of the projects that tsserver created, in order.
 		created: () => client.request("fake/projects"),
+		// The configs of the projects whose Angular plugin was told to check templates strictly.
+		strict: () => client.request("fake/strict"),
 		// The files whose diagnostics reached the editor, in order.
 		async diagnosed() {
 			await client.request("fake/open");
@@ -146,16 +158,18 @@ const asBefore = {
 	created: own,
 };
 const untouched = { title: "is opened as before, and its component never reaches ngserver", has: asBefore.has, closed: [], created: (editor) => [editor.config()] };
+const strict = { ...scoped, title: "is served from its own project, which is told to check strictly", strict: (editor) => [editor.config("apps/shop")] };
 const strictOff = { strictTemplates: false };
 const strictOn = { strictTemplates: true };
 const fullOnly = { fullTemplateTypeCheck: true, strictTemplates: false };
 const forced = ["--forceStrictTemplates"];
+// The root config of the fixture holds nothing. Release 22 checks its templates strictly, and the releases before do not.
 // [language service, Angular options of the application's config, ngserver flags, outcome]
 const rule = [
 	["22.3.2", {}, [], scoped],
-	["22.3.2", strictOff, [], untouched],
+	["22.3.2", strictOff, [], strict],
 	["22.3.2", strictOff, forced, scoped],
-	["22.3.2", fullOnly, [], untouched],
+	["22.3.2", fullOnly, [], strict],
 	["22.0.0", strictOn, [], scoped],
 	["22.0.0", {}, [], asBefore],
 	["21.2.6", fullOnly, [], scoped],
@@ -179,6 +193,9 @@ async function opensCard(t, setup, outcome) {
 	await eventually(async () => (await editor.serverHas()).map(([name, , , config]) => [name, config]), outcome.has(editor));
 	assert.deepEqual(await editor.closed(), outcome.closed);
 	assert.deepEqual(await editor.created(), outcome.created(editor));
+	// Under the flag ngserver tells every project to check strictly.
+	const toldStrict = setup.args?.includes("--forceStrictTemplates") ? outcome.created(editor) : (outcome.strict?.(editor) ?? []);
+	assert.deepEqual(await editor.strict(), toldStrict);
 }
 
 for (const [languageService, angular, args, outcome] of rule) {
@@ -197,18 +214,18 @@ const fromPackage = { extends: "shared-config/tsconfig.json", files: [] };
 const commented = '{\n\t// "strictTemplates" is off, see /* below */\n\t"files": [],\n\t"angularCompilerOptions": { /* off */ "strictTemplates": false, },\n}\n';
 // [what the application's config does, its tsconfig.json, the files next to it, ngserver flags, outcome]
 const configFiles = [
-	["extends a config that turns strictTemplates off", { extends: "./base.json", files: [] }, { "base.json": off }, [], untouched],
-	["extends such a config by a name without .json", { extends: "./base", files: [] }, { "base.json": off }, [], untouched],
+	["extends a config that turns strictTemplates off", { extends: "./base.json", files: [] }, { "base.json": off }, [], strict],
+	["extends such a config by a name without .json", { extends: "./base", files: [] }, { "base.json": off }, [], strict],
 	["extends such a config under --forceStrictTemplates", { extends: "./base.json", files: [] }, { "base.json": off }, forced, scoped],
 	["turns on what the config it extends turns off", { extends: "./base.json", files: [], ...on }, { "base.json": off }, [], scoped],
-	["extends a list that ends with strictTemplates off", { extends: ["./on.json", "./off.json"], files: [] }, { "on.json": on, "off.json": off }, [], untouched],
+	["extends a list that ends with strictTemplates off", { extends: ["./on.json", "./off.json"], files: [] }, { "on.json": on, "off.json": off }, [], strict],
 	["extends a list that ends with strictTemplates on", { extends: ["./off.json", "./on.json"], files: [] }, { "on.json": on, "off.json": off }, [], scoped],
-	["has comments and trailing commas", commented, {}, [], untouched],
+	["has comments and trailing commas", commented, {}, [], strict],
 	["extends a file that is missing", { extends: "./missing.json", files: [], ...off }, {}, [], asBefore],
 	["extends a package", { ...fromPackage, ...off }, { "node_modules/shared-config/tsconfig.json": off }, [], asBefore],
 	["extends a package and turns strictTemplates on", { ...fromPackage, ...on }, { "node_modules/shared-config/tsconfig.json": off }, [], scoped],
 	["extends itself", { extends: "./tsconfig.json", files: [], ...off }, {}, [], asBefore],
-	["references a config that extends it", solution, { "tsconfig.app.json": { extends: "./tsconfig.json" } }, [], untouched],
+	["references a config that extends it", solution, { "tsconfig.app.json": { extends: "./tsconfig.json" } }, [], strict],
 	["references a config with other options", solution, { "tsconfig.app.json": {} }, [], asBefore],
 	["references a folder whose config turns strictTemplates on", { ...solution, references: [{ path: "./editor" }] }, { "editor/tsconfig.json": on }, [], asBefore],
 	["references a config that is missing", solution, {}, [], asBefore],
@@ -216,6 +233,46 @@ const configFiles = [
 
 for (const [title, config, files, args, outcome] of configFiles) {
 	test(`a template whose application config ${title} ${outcome.title}`, options, (t) => opensCard(t, { configs: { "tsconfig.json": config, ...files }, args }, outcome));
+}
+
+// The application turns `strictTemplates` off in a config with `"files": []`, under language service 22.3.2,
+// TypeScript 6.0.3 and `@angular/core` 22.3.2, below a root config that holds nothing. Without the scope the root config
+// then serves its templates and checks them strictly. Each case changes one thing.
+const badge = (metadata) => `import { Component } from "@angular/core";\n\n@Component({ selector: "x-badge", ${metadata} })\nexport class Badge {}\n`;
+const strictRoot = { root: on };
+const release21 = { languageService: "21.2.6" };
+const core21 = { installed: { "@angular/core": "21.2.6" } };
+// [what changes, the setup of the editor, outcome]
+const withoutScope = [
+	["the layout as it is", {}, strict],
+	["a root config that turns strictTemplates off", { root: off }, untouched],
+	["a root config with an include", { root: { include: ["apps"] } }, untouched],
+	["a root config with an exclude", { root: { exclude: ["dist"] } }, untouched],
+	["a root config that extends one with files", { root: { extends: "./base.json" }, configs: { "../../base.json": { files: [] } } }, untouched],
+	["a jsconfig.json between the application and the root config", { configs: { "../jsconfig.json": {} } }, untouched],
+	["an application config with no files and no include", { configs: { "tsconfig.json": off } }, untouched],
+	["an application config that includes a folder", { configs: { "tsconfig.json": { include: ["src"], ...off } } }, untouched],
+	["an application config that includes templates", { configs: { "tsconfig.json": { include: ["src/**/*.ts", "src/**/*.html"], ...off } } }, untouched],
+	["an application config that includes TypeScript files", { configs: { "tsconfig.json": { include: ["src/**/*.ts"], ...off } } }, strict],
+	["a referenced config that includes every file", { configs: { "tsconfig.json": solution, "tsconfig.app.json": { extends: "./tsconfig.json", include: ["src/**/*"] } } }, untouched],
+	["a component with an inline template", { configs: { "src/badge.ts": badge('template: "<b>badge</b>"') } }, untouched],
+	["a component with an inline template after a comment", { configs: { "src/badge.ts": badge("'template': /* short */ `<b>badge</b>`") } }, untouched],
+	["a component whose template is a constant", { configs: { "src/badge.ts": badge("template: BADGE") } }, strict],
+	["a class with a member named template", { configs: { "src/host.ts": "export class Host {\n\ttemplate: TemplateRef<unknown> | undefined;\n}\n" } }, strict],
+	["an inline template in a declaration file", { configs: { "src/badge.d.ts": badge('template: "<b>badge</b>"') } }, strict],
+	["an inline template in node_modules", { configs: { "node_modules/badge/badge.ts": badge('template: "<b>badge</b>"') } }, strict],
+	["a link in the application, which can lead to any file", { linked: "generated" }, untouched],
+	["typeCheckHostBindings in the application", { angular: { strictTemplates: false, typeCheckHostBindings: true } }, untouched],
+	["TypeScript 5.5", { installed: { typescript: "5.5.4" } }, untouched],
+	["@angular/core 21, for which the language service turns an absent strictTemplates off", core21, untouched],
+	["@angular/core 21 and a root config that turns strictTemplates on", { ...core21, ...strictRoot }, strict],
+	["language service 21.2.6, which checks strictly only when asked", release21, untouched],
+	["language service 21.2.6 and a root config that turns strictTemplates on", { ...release21, ...strictRoot }, strict],
+	["language service 21.2.6, such a root config, and fullTemplateTypeCheck off", { ...release21, ...strictRoot, angular: { strictTemplates: false, fullTemplateTypeCheck: false } }, untouched],
+];
+
+for (const [change, setup, outcome] of withoutScope) {
+	test(`with ${change}, a template of an application that turns strictTemplates off ${outcome.title}`, options, (t) => opensCard(t, { angular: strictOff, ...setup }, outcome));
 }
 
 // The stand-in suggests strict templates here, and no config file says so.
@@ -278,7 +335,7 @@ test("diagnostics of a component that arrive after the editor closed its templat
 });
 
 test("under configs that turn strictTemplates off, only a component that the editor has open reaches ngserver", options, async (t) => {
-	const editor = await start(t, { angular: strictOff });
+	const editor = await start(t, { angular: strictOff, root: off });
 	editor.open("card.ts", "typescript");
 	editor.open("card.html", "html");
 	editor.open("list.html", "html");
