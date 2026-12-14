@@ -315,3 +315,132 @@ for (const [mode, env] of [
 		assert.equal((await client.shutdown()).code, 0);
 	});
 }
+
+// Opens the template of one application, adds a line to it, and asks about that line.
+// Returns the answer and the phases that the language service logged for its requests after the edit.
+async function editTemplate(t, dependencies, reuse) {
+	const workspace = buildMonorepo(dependencies, { root: { strictTemplates: true }, app: {} });
+	const log = join(workspace, "tsserver.log");
+	const { ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ...env } = process.env;
+	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
+	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "verbose"], { cwd: workspace, env });
+	t.after(() => {
+		client.kill();
+		rmSync(workspace, { recursive: true, force: true });
+	});
+	const html = { uri: uri(join(workspace, "apps/shop/src/card.html")) };
+	const reports = (text) => client.notification("textDocument/publishDiagnostics", (params) => params.uri === html.uri && params.diagnostics.some((d) => d.message.includes(text)), 60_000);
+
+	await client.initialize(workspace);
+	client.open(join(workspace, "apps/shop/src/card.html"), "html");
+	await reports("'string' is not assignable to type 'number'");
+	const logged = readFileSync(log, "utf8").length;
+	const end = { line: 4, character: 0 };
+	client.notify("textDocument/didChange", { textDocument: { ...html, version: 2 }, contentChanges: [{ range: { start: end, end }, text: "{{ label.missingMember }}\n" }] });
+	await reports("'missingMember'");
+	const hover = await client.request("textDocument/hover", { textDocument: html, position: { line: 4, character: 4 } }, 60_000);
+	const { version } = JSON.parse(/^\[angular-zed\] launch plan: (.*)$/m.exec(client.stderr)[1]).languageService;
+	assert.equal((await client.shutdown()).code, 0);
+	const requests = [...readFileSync(log, "utf8").slice(logged).matchAll(/LanguageService#\w+: (\{.*\})$/gm)];
+	return { hover: JSON.stringify(hover.contents), version, phases: requests.flatMap(([, perf]) => Object.keys(JSON.parse(perf).phases)) };
+}
+
+// The language service logs the phase `Analysis` when the Angular compiler analyzes the program,
+// and `ResourceUpdate` when the compiler reads a changed template again and keeps its analysis.
+for (const [languageService, dependencies] of [
+	["22.3.2", () => project],
+	["21.2.6", () => angular21],
+]) {
+	test(`under language service ${languageService}, an edit of a template is checked without a new analysis of the program`, { timeout: 120_000 }, async (t) => {
+		const { hover, version, phases } = await editTemplate(t, dependencies(), true);
+
+		assert.equal(version, languageService);
+		assert.match(hover, /Card\.label: string/);
+		assert.ok(phases.includes("ResourceUpdate"));
+		assert.ok(!phases.includes("Analysis"));
+	});
+
+	test(`under language service ${languageService} with template_edit_reuse off, an edit of a template makes the compiler analyze the program again`, { timeout: 120_000 }, async (t) => {
+		const { hover, version, phases } = await editTemplate(t, dependencies(), false);
+
+		assert.equal(version, languageService);
+		assert.match(hover, /Card\.label: string/);
+		assert.ok(phases.includes("Analysis"));
+		assert.ok(!phases.includes("ResourceUpdate"));
+	});
+}
+
+// Edits the buffers of `app.html` and `app.config.ts` of the live project, with the component open as well.
+// A step is `{ template }` or `{ config }`, the text to put after the file's own. Returns for each step, once
+// ngserver is idle, the diagnostics of the three files and the hover and the completion list at `probe` in the template.
+async function editAppTemplate(t, reuse, start, steps, probe) {
+	const { ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ...env } = process.env;
+	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
+	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project, env });
+	t.after(() => client.kill());
+	const files = { component: join(project, "src/app/app.ts"), config: join(project, "src/app/app.config.ts"), template: join(project, "src/app/app.html") };
+	const source = { config: readFileSync(files.config, "utf8"), template: readFileSync(files.template, "utf8") };
+	const published = (file) => client.notifications.findLast((message) => message.method === "textDocument/publishDiagnostics" && message.params.uri === uri(file))?.params.diagnostics.map((diagnostic) => diagnostic.message) ?? [];
+	// ngserver answers an unknown request in its turn, so a late answer means that it was busy.
+	const idle = async () => {
+		let seen = client.notifications.length;
+		for (let since = performance.now(); performance.now() - since < 1500; await delay(100)) {
+			const asked = performance.now();
+			await client.request("test/ping", null, 60_000).catch(() => {});
+			if (performance.now() - asked > 150 || client.notifications.length !== seen) [seen, since] = [client.notifications.length, performance.now()];
+		}
+	};
+	const snapshot = async (text) => {
+		await idle();
+		const at = { textDocument: { uri: uri(files.template) }, position: position(text, probe, 1) };
+		const hover = await client.request("textDocument/hover", at, 60_000);
+		const items = await client.request("textDocument/completion", { ...at, context: { triggerKind: 1 } }, 60_000);
+		return { component: published(files.component), config: published(files.config), template: published(files.template), hover: JSON.stringify(hover?.contents ?? null), items: (items?.items ?? items ?? []).length };
+	};
+
+	await client.initialize(project);
+	client.open(files.component, "typescript");
+	client.open(files.config, "typescript");
+	let text = source.template + start;
+	client.notify("textDocument/didOpen", { textDocument: { uri: uri(files.template), languageId: "html", version: 1, text } });
+	const states = [await snapshot(text)];
+	for (const [index, step] of steps.entries()) {
+		const [name] = Object.keys(step);
+		const next = source[name] + step[name];
+		if (name === "template") text = next;
+		client.notify("textDocument/didChange", { textDocument: { uri: uri(files[name]), version: index + 2 }, contentChanges: [{ text: next }] });
+		states.push(await snapshot(text));
+	}
+	assert.equal((await client.shutdown()).code, 0);
+	return states;
+}
+
+// The compiler reports a named `@defer` block of a component without `deferredImports` when it resolves the component,
+// from the template. ngserver checks a component again after an edit of another TypeScript file.
+const NAME_OF_DEFER_BLOCK = /'name' parameter can only be used/;
+const NAMED_BLOCK = "\n@defer (name gateBlock) {\n\t<p>gate</p>\n}\n";
+const PLAIN_BLOCK = "\n@defer {\n\t<p>gate</p>\n}\n";
+
+test("a template that loses an error of its component is checked as without template_edit_reuse", { timeout: 240_000 }, async (t) => {
+	const steps = [{ template: PLAIN_BLOCK }, { config: "\n// one\n" }, { config: "\n// two\n" }, { template: `${PLAIN_BLOCK}{{ gateMissing }}\n` }];
+
+	const kept = await editAppTemplate(t, true, NAMED_BLOCK, steps, "<p>gate");
+	const rebuilt = await editAppTemplate(t, false, NAMED_BLOCK, steps, "<p>gate");
+
+	assert.deepEqual(kept, rebuilt);
+	assert.match(kept[1].hover, /HTMLParagraphElement/);
+	assert.ok(!kept[3].component.some((message) => NAME_OF_DEFER_BLOCK.test(message)));
+	assert.ok(kept[4].template.some((message) => message.includes("gateMissing")));
+	assert.ok(kept[4].items > 0);
+});
+
+test("a template that gains an error of its component is checked as without template_edit_reuse", { timeout: 240_000 }, async (t) => {
+	const steps = [{ template: NAMED_BLOCK }, { config: "\n// one\n" }, { template: `${NAMED_BLOCK}{{ gateMissing }}\n` }, { config: "\n// two\n" }];
+
+	const kept = await editAppTemplate(t, true, PLAIN_BLOCK, steps, "<p>gate");
+	const rebuilt = await editAppTemplate(t, false, PLAIN_BLOCK, steps, "<p>gate");
+
+	assert.deepEqual(kept, rebuilt);
+	assert.ok(kept[2].component.some((message) => NAME_OF_DEFER_BLOCK.test(message)));
+	assert.ok(kept[4].component.some((message) => NAME_OF_DEFER_BLOCK.test(message)));
+});

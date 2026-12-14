@@ -139,13 +139,222 @@ With the flag, `ngserver` had 4,690 to 5,291 fewer open files and did 1.2% to 1.
 
 With the flag, `ngserver` would see a branch switch or generated code only if Zed reported the changed files. The relay would also have to register the watched files with Zed for `ngserver`. The flag would save less than 2% of the work to open a template, so the launcher keeps the file watchers of `ngserver`.
 
+## An edit of a template keeps the compiler
+
+The Angular language service builds a new compiler after every edit of an external template. `CompilerFactory.getOrCreate` keeps its compiler only when the TypeScript program is the same object as before ([`compiler_factory.ts` L50-L62](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/compiler_factory.ts#L50-L62)). An edit of a template always creates a new program:
+
+1. `LanguageServiceAdapter.readResource` adds every template that it reads as a root file of the project ([`adapters.ts` L134-L139](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/adapters.ts#L134-L139)). `getExternalFiles` keeps the template there ([`ts_plugin.ts` L428-L451](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/language-service/src/ts_plugin.ts#L428-L451)).
+2. `ngserver` applies the edit to the script of the template ([`session.ts` L704](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L704)), and the script gets a new version.
+3. TypeScript finds a root file with a new version and creates a new `ts.Program`.
+
+The new compiler is an incremental one. It analyzes again each file that uses the changed template and takes the analysis of every other file from the compiler before it ([`incremental.ts` L111-L232](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/incremental.ts#L111-L232)). It then resolves every class of the program again ([`compilation.ts` L491-L545](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/transform/src/compilation.ts#L491-L545)). That work grows with the program, and every keystroke repeats it.
+
+### The compiler's own shortcut gives wrong answers
+
+The compiler has a cheaper path. `updateWithChangedResources` reads the changed templates again and drops the type-check data of the components that use them ([`compiler.ts` L543-L579](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/packages/compiler-cli/src/ngtsc/core/src/compiler.ts#L543-L579)). `getOrCreate` takes that path only for the same program object, so the language service does not reach it for an edit of a template.
+
+That path does not do what a new compiler does:
+
+- `ComponentDecoratorHandler.updateResources` puts the new template into `analysis.template` and leaves `analysis.meta.template` as it was ([`handler.ts` L1496-L1538](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/handler.ts#L1496-L1538)). The resolve phase reads `analysis.meta`, and the next compiler takes over the same analysis object.
+- Nothing analyzes or resolves the component again ([`compilation.ts` L640-L656](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/transform/src/compilation.ts#L640-L656)). Both phases report diagnostics that depend on the template, and the compiler caches them ([`compiler.ts` L1273-L1288](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/core/src/compiler.ts#L1273-L1288)).
+- A component whose resolve phase failed has no resolution, and the compiler does not type-check its template. The path does not give it one.
+
+An earlier version of this change sent every edit of a template down that path. A template that lost a resolve error then stayed without diagnostics, hover, and completion until the next edit of its component. The launcher no longer uses the path.
+
+### The launcher adds a fast path to `getOrCreate`
+
+The launcher loads itself into the `ngserver` process with `--import`. Its copy there wraps the function that `require` uses to load a `.js` file. When `ngserver` loads `bundles/language-service.js` of `@angular/language-service`, the wrapper puts one statement in front of the test in `getOrCreate`.
+
+```js
+// The statement that the wrapper adds, with the text of the function in the place of its name:
+if (this.compiler !== null && program !== this.compiler.getCurrentProgram() && updateResourcesInPlace(this, program, modifiedResourceFiles, names)) { return this.compiler; }
+// The line of the bundle that follows it, unchanged:
+if (this.compiler !== null && program === this.compiler.getCurrentProgram()) {
+```
+
+`updateResourcesInPlace` is a function of the launcher. It returns true when it has brought the compiler to the state that an incremental compiler would have. `getOrCreate` then keeps the compiler. It returns false in every other case, and `getOrCreate` builds the incremental compiler as it does without the wrapper.
+
+The function works in two parts. The first part changes nothing that an incremental compiler reads, and it can stop at each step.
+
+1. It checks the compiler. The compiler has analyzed the program, and its `compilationMode` is `full` or not set.
+2. It checks the new program against the program of the compiler. Both have the same compiler options object and the same number of files. Each file is the same object in both, or it is a resource file with the same name. A resource file is a template or a stylesheet, as `LanguageServiceAdapter.isResource` decides. Both programs return the same object from `getFileIncludeReasons`, which the next section explains.
+3. It finds the files that an incremental compiler would analyze again. The dependency graph of the compiler names the resources that each file uses, and the function takes the files that use a changed resource. That is the rule of the incremental compiler ([`dependency_tracking.ts` L111-L145](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/dependency_tracking.ts#L111-L145)). The rule also names every file whose analysis failed before, so the function stops when the graph holds one.
+4. It checks every class of those files. Each class must be resolved, and neither its analysis nor its resolve may have reported a diagnostic.
+5. It analyzes and resolves each component of those files again. It calls `analyze` and `resolve` of the component handler, the two functions that an incremental compiler calls, on a new symbol. It stops when either reports a diagnostic or returns no data.
+6. It compares what the component tells other classes. `register` of the handler passes that to the registries of the compilation. The function records every call that `register` makes for the old analysis and for the new one, and it stops when the two records differ.
+7. It stops for a component with `deferredImports`, for the reason in the next section.
+
+The second part runs only when no step stopped. It puts the new analysis and the new resolution into each component, copies the new symbol over the old one, drops the type-check data of every class of those files, and makes the new program the current program of the compiler.
+
+### Why the kept compiler answers like a new one
+
+An incremental compiler differs from the compiler before it in the steps of this table. Each row says why the fast path ends in the same state.
+
+| What an incremental compiler does | What the fast path does | Why the state is the same |
+|---|---|---|
+| Uses the new program for every TypeScript question. | Keeps the handlers of the compiler, which ask the type checker of an earlier program. | The two programs have the same options and the same TypeScript files as objects, and TypeScript resolved every import the same way (step 2). |
+| Analyzes again every file that uses a changed resource. | Analyzes again every component of those files, with the same `analyze`. | Only the component handler reads resources. The analysis of any other class depends on TypeScript files alone, and they did not change. |
+| Takes the analysis of every other file from the compiler before it ([`compilation.ts` L229-L264](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/transform/src/compilation.ts#L229-L264)). | Keeps it. | It is the same object. |
+| Registers every analysis with new registries. | Keeps the registries. | Step 6 compares everything that `register` passes for a changed component ([`handler.ts` L1068-L1109](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/handler.ts#L1068-L1109)). That holds the slots of `<ng-content>`, `preserveWhitespaces`, the poisoned flag, and the template and the stylesheets that the decorator names. |
+| Resolves every class of the program. | Resolves the components of those files, with the same `resolve`. | The resolve of a class reads its own analysis and the registries. For any other class both are unchanged. The two exceptions follow the table. |
+| Collects the diagnostics of every analysis and every resolve. | Keeps the list that the compiler cached. | Steps 4 and 5 leave the classes of those files without a diagnostic before and after. The diagnostics of every other class come from an unchanged analysis and an unchanged resolve. |
+| Starts a template type checker that takes over the type-check data of each file that did not change ([`incremental.ts` L339-L374](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/incremental.ts#L339-L374)). | Drops the type-check data of every class of those files ([`checker.ts` L872-L888](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/typecheck/src/checker.ts#L872-L888)). | The type checker builds the data of a class again on demand, from the new analysis. The data of another file depends on the changed component only through what `register` passed. |
+| Hands its analyses, its dependency graph, and its symbols to the next incremental compiler. | Changes the same objects in place. | The second `analyze` adds the resources that it loads to the same graph, and step 6 keeps the list of resources that the decorator names. |
+
+Two parts of a compilation carry state from the resolve of one component to the resolve of another:
+
+- The tracker of deferred imports. A component with `deferredImports` gets a diagnostic when another reference in its file keeps the import eager ([`deferred_symbol_tracker.ts` L95-L107](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/imports/src/deferred_symbol_tracker.ts#L95-L107)). The templates of the file decide that, and the tracker of a kept compiler still holds what the old templates did. Every component of a file is in the same step 7, so the function stops for a file that holds such a component.
+- The analyzer of import cycles. A component whose template uses a directive adds an import to a graph, and a later component can find a cycle through it. In `full` mode a cycle changes only how the compiler would emit the component ([`compiler.ts` L1488-L1491](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/core/src/compiler.ts#L1488-L1491)). In `partial` mode a cycle is an error, so step 1 stops for every mode other than `full`.
+
+The argument rests on these assumptions:
+
+- The analysis of a class depends only on its file, on the files that the compiler recorded as its dependencies, and on its resources. The incremental compiler assumes the same when it takes over an analysis.
+- The language service does not emit code. The fast path does not keep the parts that only the emit reads as a new compiler would have them: the list of declarations in a resolution, the remote scopes, and the set of emitted files.
+- A type checker of TypeScript answers the same for a file that did not change, in a program with the same options and the same answer to every import. The text of a template or a stylesheet declares nothing that TypeScript code uses, although TypeScript parses it as a root file.
+- TypeScript hands the object of `getFileIncludeReasons` from one program to the next exactly when it reuses the whole structure of the program. Releases 5.0 to 6.0 do so in `tryReuseStructureFromOldProgram` ([`program.ts` L2585-L2600](https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/program.ts#L2585-L2600), [`programDiagnostics.ts` L124-L126](https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/programDiagnostics.ts#L124-L126)). A program without the function never takes the fast path.
+
+### When the fast path stops
+
+`getOrCreate` builds an incremental compiler, as it does without the change, in these cases:
+
+- A file other than a template or a stylesheet changed, the config changed, or a file was added or deleted.
+- TypeScript did not reuse the structure of the program. That happens when the project gets a new file, as it does for each template that the compiler reads for the first time.
+- The file of the component holds a class with an Angular diagnostic, or the edit gives the component one. Examples are a named `@defer` block without `deferredImports` and `animate.enter` in a component with `animations`.
+- The edit changes the slots of `<ng-content>`.
+- A component of the file has `deferredImports`.
+- The project compiles with `compilationMode` set to `partial` or `experimental-local`.
+- The compiler could not load a template or a stylesheet of any component.
+- The function throws, or a part of the compiler that it reads is missing.
+
+A template with a syntax error or a type error takes the fast path. The template type checker reports those errors, and they are not diagnostics of the analysis.
+
+### A release must hold every name that the fast path uses
+
+The wrapper changes a bundle only when all of these hold:
+
+- The `package.json` next to the bundle names a release from 17 to 22.
+- The bundle holds the test of `getOrCreate` exactly once.
+- The bundle holds each of 18 other texts, one for each name of the compiler that the function reads or writes. An example is `this.compilation.templateTypeChecker.invalidateClass(clazz);`.
+- The bundle names its `PerfPhase` and its `TraitState` in the two lines where the wrapper reads those names.
+- A bundle that reports the diagnostic for deferred imports also holds `analysis.rawDeferredImports`, the name by which step 7 finds such a component.
+
+Node loads every other file, and every other bundle, as it does without the wrapper. The table lists the releases that were checked. It has the latest patch release of each major release:
+
+| Releases of `@angular/language-service` | Holds every name | Loaded with the fast path |
+|---|---|---|
+| 15.0.0 and 15.2.10 | yes | no |
+| 16.2.12 | yes | no |
+| 17.0.0 and 17.3.12 | yes | yes |
+| 18.2.14 | yes | yes |
+| 19.2.25 | yes | yes |
+| 20.3.36 | yes | yes |
+| 21.2.6 and 21.2.27 | yes | yes |
+| 22.0.0, 22.2.7, 22.3.2, and 22.3.3 | yes | yes |
+
+Releases 15 and 16 hold the names, but their answers were not compared, as the next section tells. Release 17.0.0 gave the same answers in 7 scenarios with the setting off and on. Release 22.0.0 was checked for the names only.
+
+`ngserver` loads the language service of the project when it is release 15.0 or later, and release 22.3.2 from the work dir otherwise. The wrapper finds the bundle by the end of its path, so it covers both.
+
+The `template_edit_reuse` setting turns the change off. The extension then passes `ANGULAR_ZED_TEMPLATE_EDIT_REUSE=0` to the launcher. With that setting off and `template_project_scope` off, the launcher starts `ngserver` with the command line and the pipes that it used before either setting existed.
+
+The change leaves two costs in place. TypeScript still creates a new program for each edit of a template, because the template is still a root file. At startup the compiler still analyzes the program twice, because the first analysis adds the templates as root files.
+
+### Every answer was compared with the answer without the change
+
+A test client ran each scenario twice through the launcher, once with the setting off and once with it on. After each step the client waited until `ngserver` had answered every ping at once and had published nothing for a quiet period. It then recorded the diagnostics of every file and the answers to its requests: hover, definition, completion, references, rename, and code actions. The two records of a scenario had to be equal.
+
+The first seven scenarios cover the kinds of change that `ngserver` sees:
+
+1. Type a word in a template one character at a time, with a completion request after each character. Then add an error, remove it, and add an `@if` block.
+2. Change the type of a component member in the editor, then edit the template.
+3. Change a template on disk while the editor has it closed, and again while the editor has it open.
+4. Turn `strictTemplates` off and on in a config, then add and remove a path mapping.
+5. Add a component with an external template, edit that template, and delete both files.
+6. Replace a declaration file in `node_modules` that types a member of the template.
+7. Rename an input of a child component in the editor, then on disk.
+
+The other scenarios aim at the state that a kept compiler could get wrong:
+
+8. Give a `@defer` block a name in a component without `deferredImports`, which the resolve phase reports, and take the name away. The scenario runs in both orders.
+9. Use `animate.enter` in a component with `animations`, which the analysis reports, and remove it.
+10. Change the `<ng-content>` slots of a child whose parent projects a control flow block into it.
+11. Add a `<link rel="stylesheet">` to a template, change the stylesheet on disk, link a file that does not exist, and remove the link.
+12. Break the template in three ways that the template parser rejects, and repair each.
+13. Start and stop using an imported component, which decides whether the compiler reports the import as unused.
+14. Change an external stylesheet on disk, alone and together with the template.
+15. Ask for the references and the rename of a child input that two templates bind, while one of the templates changes.
+16. Point `templateUrl` at another file and back, and edit both templates.
+17. Ask for the code actions of unknown members after edits of the template.
+18. Bind an input of a component that an NgModule declares in another file, and rename that input.
+19. Edit the template of a component that shares its file with its NgModule and extends a class behind a path mapping. Then take `FormsModule` out of the NgModule and put it back.
+
+The records were equal in every scenario of every project. The log of `ngserver` names the phase `Analysis` for each request in which the compiler analyzed the program, and `ResourceUpdate` for each request that took the fast path. The table counts both over all scenarios of a project.
+
+| Project | Language service | `template_project_scope` | Scenarios | Steps compared | Analyses with the setting off | Analyses with the setting on | Requests on the fast path |
+|---|---|---|---|---|---|---|---|
+| `ng new` 22 | 22.3.2 from the work dir | off | 1 to 18 | 138 | 158 | 92 | 89 |
+| `ng new` 22 | 22.2.7 from the project | off | 1, 2, 4, 7 to 12 | 81 | 94 | 54 | 40 |
+| `ng new` 21 | 21.2.27 from the project | off | 1 to 18 | 138 | 159 | 89 | 92 |
+| Generated workspace, Angular 22 | 22.3.2 from the work dir | off | 1 to 14 | 120 | 208 | 155 | 73 |
+| Generated workspace, Angular 22 | 22.3.2 from the work dir | on | 1 to 8, 10, 12 | 94 | 106 | 59 | 68 |
+| Second workspace, Angular 21 | 21.2.6 from the project | off | 1, 2, 4, 10, 12, 19 | 55 | 63 | 27 | 36 |
+| Second workspace, Angular 21 | 21.2.27 from the project | off | 4, 19 | 17 | 19 | 11 | 8 |
+| `ng new` 20 | 20.3.36 from the project | off | 1 to 3, 5 to 7, 9 to 12, 14, 17 | 98 | 98 | 43 | 75 |
+| `ng new` 20 | 19.2.25, put into the project | off | 1 to 3, 5 to 7, 10, 12 | 73 | 73 | 31 | 52 |
+| `ng new` 17 | 17.3.12 from the project | off | 1 to 3, 5 to 7, 10, 12, 14, 17 | 82 | 82 | 33 | 59 |
+| `ng new` 17 | 18.2.14, put into the project | off | 1 to 3, 5 to 7, 10, 12 | 73 | 73 | 30 | 53 |
+
+The rows hold 128 runs of a scenario and 969 steps. Scenario 8 counts as two runs for its two orders, and scenario 5 as two runs for the reason below.
+
+The generated workspace is the one that the next section describes. The second workspace is a copy of it for Angular 21 with one config at its root, which covers every file, and it ran scenarios 1, 2, 4, 10, 12, and 19. In scenario 1 the compiler analyzed the program 10 or 11 times with the setting off and 2 times with it on, in every project of Angular 21 and 22. The 2 that remain happen while the server starts and when the template opens.
+
+The projects of Angular 17 and 20 left out scenario 4. When tsserver reloads a config, `ngserver` 22.3.2 calls `ensureProjectAnalyzed`. Releases before 21 of the language service do not have that method, so `ngserver` exits, with the setting on and with it off. Releases 18.2.14 and 19.2.25 had no project of their own, so they ran inside the projects of Angular 17 and 20.
+
+Releases 15 and 16 load without the fast path. Release 16.2.12 ran inside the project of Angular 17 and gave the same records on both sides, but it answered almost none of the requests there, and release 15.2.10 made `ngserver` exit on both sides. Neither run shows what those releases answer, so the launcher leaves them as they are.
+
+Deleting a component can make the Angular plugin throw in `getExternalFiles`, with the setting on and with it off. tsserver marks the script of a deleted file as deleted before it updates the program. `getExternalFiles` asks the project for the scripts of its program, and TypeScript fails the assertion `getScriptInfo`. tsserver then leaves the templates out of the project until its next update. That happens when the folder watcher reports the deleted file before tsserver has updated the program, so the order of two file events decides it. The client therefore ran scenario 5 a second time and stopped `ngserver` while it deleted the files, so that the plugin threw on both sides. The records were equal in both runs of the scenario.
+
+Two notes on the scenarios themselves, which hold with the setting on and off. In scenario 13, `ngserver` did not report the unused import in the first step. In the second order of scenario 8, `ngserver` reported the name only after an edit of another TypeScript file.
+
+Tests run on a real `ngserver`. With language service 22.3.2 and 21.2.6 they edit a template and read the phases from the log. With the setting on, the requests after the edit name `ResourceUpdate` and not `Analysis`. With the setting off, they name `Analysis`. Two more tests run scenario 8 with the setting on and off and compare every answer.
+
+Not covered: the tests of Angular for its language service, Linux and Windows, and a run inside Zed.
+
+### What the change saves in a generated workspace
+
+The workspace is the one that [What the scope changes in a generated workspace](#what-the-scope-changes-in-a-generated-workspace) describes, on Angular 22.3.3 with language service 22.3.2. `template_project_scope` was off, so the program that served the template held 5,807 files. A test client opened one application template through the launcher and ran two probes. Each probe ran 8 times for each side, and the two sides alternated run by run.
+
+The first probe changed one line 3 times and waited for the diagnostics of each change. It also changed a word 3 times and asked for a completion list after each change. The second probe typed a word of 6 characters 5 times. It sent one key every 45 ms and a completion request after each key, as Zed does.
+
+Each number is the median of the 8 runs, with their range. A run counts as the median of its own operations. The instructions are the ones that the `ngserver` process retired, in billions.
+
+| Measure | Setting off | Setting on |
+|---|---|---|
+| Edit and completion list, instructions | 3.18 (3.04 to 3.30) | 2.14 (2.08 to 2.29) |
+| Edit until its diagnostics, instructions | 2.15 (2.10 to 2.16) | 1.03 (0.98 to 1.09) |
+| Typed word, instructions | 4.29 (4.24 to 4.40) | 2.60 (2.59 to 2.76) |
+| Open until the first diagnostics, instructions | 54.54 (53.92 to 55.22) | 55.23 (54.33 to 55.53) |
+| Edit and completion list, time | 311.1 ms (253.7 to 351.4) | 206.6 ms (153.6 to 276.9) |
+| Edit until its diagnostics, time | 531.3 ms (481.7 to 614.3) | 426.6 ms (409.4 to 448.9) |
+| Typed word, diagnostics after the last key | 490.1 ms (463.1 to 594.2) | 412.2 ms (396.3 to 577.6) |
+| Open until the first diagnostics, time | 5,825 ms (4,527 to 7,152) | 5,562 ms (5,076 to 11,569) |
+| Memory at the first diagnostics | 741 MB (728 to 793) | 772 MB (749 to 836) |
+
+With the setting on, `ngserver` did 33% less work for an edit followed by a completion list, 52% less for an edit until its diagnostics, and 39% less for a typed word. The ranges of the two sides do not overlap in any of the three. Every run got the same 8 completion items, and no request failed.
+
+The times are less sure than the instruction counts. The machine was an Apple M1 with 8 cores and 16 GB, on Node 26.15.0, and another job kept it busy. Its load average was between 3.7 and 10.8 during the runs. An edit followed by a completion list took about 105 ms less at the median with the setting on, and the ranges of the two sides overlap by 23 ms. `ngserver` waits 300 ms after an edit before it computes diagnostics ([`session.ts` L452](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L452)), and both diagnostics rows include that wait.
+
+Most of the time that remains goes to TypeScript. Scenario 1 of the comparison ran 3 more times on this workspace, and the verbose log of `ngserver` names the phases of each request. Each number here is the median of the 3 runs, on the same busy machine. With the setting off, a request after an edit spent 208 ms inside the language service, of which `Resolve`, `Analysis`, and `Reconciliation` took 95 ms. With the setting on it spent 132 ms there, and the fast path took 2 ms of that. TypeScript took 58 ms to update the type-check program, and the completion took 60 ms. Before either, TypeScript took about 55 ms to create the program for the changed template.
+
+The change costs memory. `ngserver` used 31 MB more at the median of the first diagnostics, and the ranges of the two sides overlap.
+
 ## A setting serves a template from the project of its component
 
 tsserver looks for the config of an opened file in every folder above the file. TypeScript 5.6 and later continue the search above a config that does not include the file. `ngserver` registers `.html` as an extra file extension ([`session.ts` L180-L189](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L180-L189)), so a config with no `files` and no `include` includes every template below it. Some monorepos keep such a config at the root. tsserver then builds one program for the whole repository, and `ngserver` serves the template from it. The template is also checked with the Angular options of the root config.
 
-The `template_project_scope` setting changes that. It is off by default, and the launcher then starts `ngserver` with the same command line and the same pipes as before. The extension passes the setting to the launcher in the environment variable `ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE`, so the setting is never an `ngserver` flag. With the setting on, the launcher changes two things.
+The `template_project_scope` setting changes that. It is off by default. The extension passes the setting to the launcher in the environment variable `ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE`, so the setting is never an `ngserver` flag. With the setting on, the launcher changes two things.
 
-It loads itself into the `ngserver` process with `--import` and wraps `ProjectService.openClientFile` of the TypeScript that `ngserver` uses. The method has a fourth parameter, `projectRootPath`, which `ngserver` leaves out ([`session.ts` L629](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L629)). tsserver stops the config search at that folder ([`editorServices.ts` L2584-L2633](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/server/editorServices.ts#L2584-L2633)). For a template whose component is open, the wrapper passes the nearest folder that has a `tsconfig.json`. tsserver then finds no config for the template, and `ngserver` uses the project of the `.ts` file with the same name ([`session.ts` L582-L608](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L582-L608)). That is the path an `ng new` project already takes.
+Its copy inside the `ngserver` process wraps `ProjectService.openClientFile` of the TypeScript that `ngserver` uses, and the launcher opens an IPC channel to that copy. The method has a fourth parameter, `projectRootPath`, which `ngserver` leaves out ([`session.ts` L629](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L629)). tsserver stops the config search at that folder ([`editorServices.ts` L2584-L2633](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/server/editorServices.ts#L2584-L2633)). For a template whose component is open, the wrapper passes the nearest folder that has a `tsconfig.json`. tsserver then finds no config for the template, and `ngserver` uses the project of the `.ts` file with the same name ([`session.ts` L582-L608](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L582-L608)). That is the path an `ng new` project already takes.
 
 The relay keeps that component open. tsserver keeps a project loaded only while an open file belongs to its config ([`editorServices.ts` L4886-L4944](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/server/editorServices.ts#L4886-L4944)), and a template that no config includes keeps none. With the wrapper alone, a file opened from another project closed the template's project, and the next request built it again. The relay therefore opens the component in `ngserver` before the template, with the text on disk, and closes it after the template. Once a second it checks whether the file changed and sends the new text.
 
@@ -496,6 +705,7 @@ Each row gives the decision and its evidence.
 | `ngserver` as a child process behind a relay | adopt | the relay answers while `ngserver` computes. It costs one Node process of 53 to 57 MB |
 | One completion list for each typed word | adopt | the reused list equals a fresh list in 10,169 of 10,222 checked steps |
 | Node compile cache for `ngserver` | adopt | `initialize` answered in 211 ms with a warm cache and in 363 ms without |
+| `CompilerFactory.getOrCreate` keeps its compiler when only templates changed | adopt, with a setting that turns it off | on a program of 5,807 files an edit followed by a completion list took 141 ms, down from 221 ms. Every answer in 244 compared steps equals the answer without the change. `ngserver` uses 41 MB more memory |
 | Config search for a template stops at its project folder, and the relay keeps its component open | opt-in setting | an application template is served from a program of 3,252 files, down from 5,807. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template. An application that turns template checks off would lose hover inside blocks, so the launcher keeps its templates on the root config |
 | `--useClientSideFileWatcher` | reject | on macOS it saved 1.2% to 1.5% of the work to open a template in two Nx workspaces. `ngserver` would then miss any change on disk that Zed does not report |
 | `--includeCompletionsForModuleExports false` by default | reject | it cut a completion from 1,649 ms to 1,071 ms, and it removes the quick fix that imports a component. The `ngserver_arguments` setting passes the flags |

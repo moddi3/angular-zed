@@ -37,7 +37,7 @@ async function start(t, { setting = true, typescript = "", args = [], folder = `
 		writeFileSync(join(installed, "package.json"), JSON.stringify({ name: "@angular/language-service", version: languageService, main: "./index.js" }));
 		writeFileSync(join(installed, "index.js"), "");
 	}
-	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...env } = process.env;
+	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ...env } = process.env;
 	if (setting) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "1";
 	if (lateDiagnostics) env.FAKE_HOLD_DIAGNOSTICS = "1";
 	const client = new Client(process.execPath, [launcher, project, workDir, ...args], { env: { ...env, FAKE_TYPESCRIPT: typescript } });
@@ -83,13 +83,13 @@ async function eventually(read, expected) {
 const component = 'export class Card {\n\tlabel = "card";\n}\n';
 const template = "<p>{{ label }}</p>\n";
 
-test("without the setting ngserver starts as it does without the scope, and a template is opened alone", options, async (t) => {
+test("without the setting ngserver gets its flags and no channel, and a template is opened alone", options, async (t) => {
 	const editor = await start(t, { setting: false, args: ["--forceStrictTemplates"] });
 	editor.open("card.html", "html");
 
 	assert.deepEqual(await editor.serverHas(), [["card.html", "html", template, editor.config()]]);
 	assert.deepEqual(await editor.client.request("fake/process"), {
-		execArgv: [],
+		execArgv: ["--import", pathToFileURL(launcher).href],
 		argv: planLaunch(editor.project, workDir, ["--forceStrictTemplates"]).plan.ngserverArgs,
 		ipc: false,
 		env: [],
