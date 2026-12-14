@@ -7,6 +7,8 @@ use zed_extension_api::{
 
 const SERVER_PACKAGE: &str = "@angular/language-server";
 const SERVER_FLAGS_SETTING: &str = "ngserver_arguments";
+const SCOPE_SETTING: &str = "template_project_scope";
+const SCOPE_VARIABLE: &str = "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE";
 const SERVER_VERSION: &str = "22.3.2";
 const LAUNCHER: &str = include_str!("../launcher/launcher.mjs");
 
@@ -32,6 +34,15 @@ fn server_flags(settings: Option<&Value>) -> Result<Vec<String>> {
     };
     serde_json::from_value(flags.clone())
         .map_err(|_| format!("the {SERVER_FLAGS_SETTING} setting must be a list of strings"))
+}
+
+// The launcher reads the scope setting from its environment, so the setting never reaches ngserver as a flag.
+fn launcher_env(settings: Option<&Value>) -> Result<Vec<(String, String)>> {
+    match settings.and_then(|settings| settings.get(SCOPE_SETTING)) {
+        None | Some(Value::Bool(false)) => Ok(Vec::new()),
+        Some(Value::Bool(true)) => Ok(vec![(SCOPE_VARIABLE.to_string(), "1".to_string())]),
+        Some(_) => Err(format!("the {SCOPE_SETTING} setting must be true or false")),
+    }
 }
 
 fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
@@ -77,11 +88,11 @@ impl zed::Extension for AngularExtension {
         write_if_changed(&launcher, LAUNCHER)
             .map_err(|error| format!("writing {}: {error}", launcher.display()))?;
         let launcher = launcher.to_string_lossy().into_owned();
-        let args = if is_angular(|file| worktree.read_text_file(file).ok()) {
+        let (args, env) = if is_angular(|file| worktree.read_text_file(file).ok()) {
             install_server(id)?;
             let settings = LspSettings::for_worktree(id.as_ref(), worktree)?.settings;
             let server_flags = server_flags(settings.as_ref())?;
-            [
+            let args = [
                 vec![
                     launcher,
                     worktree.root_path(),
@@ -89,14 +100,15 @@ impl zed::Extension for AngularExtension {
                 ],
                 server_flags,
             ]
-            .concat()
+            .concat();
+            (args, launcher_env(settings.as_ref())?)
         } else {
-            vec![launcher, "--idle".to_string()]
+            (vec![launcher, "--idle".to_string()], Vec::new())
         };
         Ok(zed::Command {
             command: zed::node_binary_path()?,
             args,
-            env: Default::default(),
+            env,
         })
     }
 }
@@ -105,7 +117,7 @@ zed::register_extension!(AngularExtension);
 
 #[cfg(test)]
 mod tests {
-    use super::{is_angular, server_flags};
+    use super::{LAUNCHER, SCOPE_VARIABLE, is_angular, launcher_env, server_flags};
     use zed_extension_api::serde_json::json;
 
     #[test]
@@ -130,6 +142,41 @@ mod tests {
     fn a_setting_that_is_no_list_of_strings_is_an_error() {
         assert!(server_flags(Some(&json!({ "ngserver_arguments": "--logVerbosity" }))).is_err());
         assert!(server_flags(Some(&json!({ "ngserver_arguments": [1] }))).is_err());
+    }
+
+    #[test]
+    fn the_scope_setting_reaches_the_launcher_as_a_variable_it_reads() {
+        let settings = json!({ "template_project_scope": true, "ngserver_arguments": ["--logVerbosity", "verbose"] });
+        assert_eq!(
+            launcher_env(Some(&settings)),
+            Ok(vec![(SCOPE_VARIABLE.to_string(), "1".to_string())])
+        );
+        assert_eq!(
+            server_flags(Some(&settings)),
+            Ok(vec!["--logVerbosity".to_string(), "verbose".to_string()])
+        );
+        assert!(LAUNCHER.contains(&format!("\"{SCOPE_VARIABLE}\"")));
+    }
+
+    #[test]
+    fn the_launcher_gets_no_variable_unless_the_scope_setting_is_true() {
+        assert_eq!(launcher_env(None), Ok(Vec::new()));
+        assert_eq!(
+            launcher_env(Some(
+                &json!({ "ngserver_arguments": ["--forceStrictTemplates"] })
+            )),
+            Ok(Vec::new())
+        );
+        assert_eq!(
+            launcher_env(Some(&json!({ "template_project_scope": false }))),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_scope_setting_that_is_no_boolean_is_an_error() {
+        assert!(launcher_env(Some(&json!({ "template_project_scope": "true" }))).is_err());
+        assert!(launcher_env(Some(&json!({ "template_project_scope": 1 }))).is_err());
     }
 
     fn worktree(files: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {

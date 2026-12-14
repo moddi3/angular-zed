@@ -1,30 +1,61 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { before, test } from "node:test";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, before, test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { Client, position, uri } from "../lsp-client.mjs";
 
 const launcher = join(import.meta.dirname, "../../launcher/launcher.mjs");
 const live = join(import.meta.dirname, "../../.cache/live");
 const workDir = join(live, "server");
 const project = join(live, "ng22");
+// A project that brings its own language service, so ngserver runs the compiler of Angular 21.
+const angular21 = join(import.meta.dirname, "../../.cache/live-angular21");
 
-function buildLiveProject() {
-	if (existsSync(live)) return;
-	const partial = `${live}.partial`;
+const run = (command, args, cwd) =>
+	execFileSync(command, args, { cwd, stdio: ["ignore", "ignore", "pipe"], timeout: 300_000, env: { ...process.env, NG_CLI_ANALYTICS: "false" } });
+
+function buildOnce(folder, build) {
+	if (existsSync(folder)) return;
+	const partial = `${folder}.partial`;
 	rmSync(partial, { recursive: true, force: true });
-	mkdirSync(join(partial, "server"), { recursive: true });
+	mkdirSync(partial, { recursive: true });
+	build(partial);
+	renameSync(partial, folder);
+}
+
+function buildLiveProject(partial) {
+	mkdirSync(join(partial, "server"));
 	writeFileSync(join(partial, "server", "package.json"), '{"private":true}');
-	const run = (command, args, cwd) =>
-		execFileSync(command, args, { cwd, stdio: ["ignore", "ignore", "pipe"], timeout: 300_000, env: { ...process.env, NG_CLI_ANALYTICS: "false" } });
 	run("npm", ["install", "--no-audit", "--no-fund", "@angular/language-server@22.3.2"], join(partial, "server"));
 	run("npx", ["-y", "@angular/cli@22.3.0", "new", "ng22", "--defaults", "--skip-git", "--ssr=false", "--style=css", "--routing=false", "--package-manager=npm", "--interactive=false", "--ai-config=none"], partial);
 	cpSync(join(import.meta.dirname, "fixtures", "bench"), join(partial, "ng22", "src", "app", "bench"), { recursive: true });
-	renameSync(partial, live);
 }
 
-before(buildLiveProject);
+function buildAngular21(partial) {
+	writeFileSync(join(partial, "package.json"), '{"private":true}');
+	run("npm", ["install", "--no-audit", "--no-fund", "@angular/core@21.2.6", "@angular/compiler@21.2.6", "@angular/language-service@21.2.6", "typescript@5.9.3", "rxjs@7.8.2", "tslib@2.8.1"], partial);
+}
+
+// The packages of Angular 21 without its language service, so ngserver runs the one it comes with.
+const angular21Alone = mkdtempSync(join(tmpdir(), "angular-zed-angular21-"));
+after(() => rmSync(angular21Alone, { recursive: true, force: true }));
+
+function linkWithoutLanguageService() {
+	const from = join(angular21, "node_modules");
+	const to = join(angular21Alone, "node_modules");
+	mkdirSync(join(to, "@angular"), { recursive: true });
+	for (const name of readdirSync(from)) if (!name.startsWith(".") && name !== "@angular") symlinkSync(join(from, name), join(to, name));
+	for (const name of readdirSync(join(from, "@angular"))) if (name !== "language-service") symlinkSync(join(from, "@angular", name), join(to, "@angular", name));
+}
+
+before(() => {
+	buildOnce(live, buildLiveProject);
+	buildOnce(angular21, buildAngular21);
+	linkWithoutLanguageService();
+});
 
 test("ngserver's list for a word answers the characters typed while it was computing", { timeout: 120_000 }, async (t) => {
 	const template = join(project, "src/app/bench/named-card.html");
@@ -100,3 +131,187 @@ test("ngserver answers on a template opened before its component", { timeout: 12
 
 	assert.equal((await client.shutdown()).code, 0);
 });
+
+const scopeSetting = { ...process.env, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: "1" };
+const cardTemplate = '<x-badge [count]="label" />\n@if (label) {\n\t<b>{{ label }}</b>\n}\n';
+
+// Two applications under a root config that has no `files` or `include`, so the root config includes every template.
+// `root` and `app` are their Angular options. An application's options reach its project along two `extends`,
+// one of them a list. With `fromPackage` they come from a package that the list names.
+function buildMonorepo(dependencies, { root, app, fromPackage = false }) {
+	const workspace = realpathSync(mkdtempSync(join(tmpdir(), "angular-zed-monorepo-")));
+	const write = (path, content) => {
+		mkdirSync(dirname(join(workspace, path)), { recursive: true });
+		writeFileSync(join(workspace, path), typeof content === "string" ? content : JSON.stringify(content));
+	};
+	symlinkSync(join(dependencies, "node_modules"), join(workspace, "node_modules"));
+	const compilerOptions = { strict: true, experimentalDecorators: true, target: "ES2022", module: "preserve", moduleResolution: "bundler", skipLibCheck: true };
+	write("tsconfig.json", { compilerOptions, angularCompilerOptions: root });
+	for (const name of ["shop", "admin"]) {
+		write(`apps/${name}/tsconfig.angular.json`, fromPackage ? { extends: "shared-config/tsconfig.json" } : { angularCompilerOptions: app });
+		if (fromPackage) write(`apps/${name}/node_modules/shared-config/tsconfig.json`, { angularCompilerOptions: app });
+		write(`apps/${name}/tsconfig.json`, { extends: ["./tsconfig.angular.json"], compilerOptions, files: [], references: [{ path: "./tsconfig.app.json" }] });
+		write(`apps/${name}/tsconfig.app.json`, { extends: "./tsconfig.json", compilerOptions: { types: [] }, include: ["src/**/*.ts"] });
+		write(
+			`apps/${name}/src/badge.ts`,
+			'import { Component, input } from "@angular/core";\n\n@Component({ selector: "x-badge", template: "{{ count() }}" })\nexport class Badge {\n\treadonly count = input(0);\n}\n',
+		);
+		write(
+			`apps/${name}/src/card.ts`,
+			'import { Component } from "@angular/core";\nimport { Badge } from "./badge";\n\n@Component({ selector: "x-card", imports: [Badge], templateUrl: "./card.html" })\nexport class Card {\n\tlabel = "card";\n}\n',
+		);
+		write(`apps/${name}/src/card.html`, cardTemplate);
+	}
+	return workspace;
+}
+
+// An editor on such a monorepo. `loaded` lists the configs whose projects tsserver has created, in order.
+function openMonorepo(t, dependencies, options, { args = [], env = scopeSetting } = {}) {
+	const workspace = buildMonorepo(dependencies, options);
+	const log = join(workspace, "tsserver.log");
+	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "normal", ...args], { cwd: workspace, env });
+	t.after(() => {
+		client.kill();
+		rmSync(workspace, { recursive: true, force: true });
+	});
+	const card = (name, extension) => join(workspace, "apps", name, `src/card.${extension}`);
+	const ask = (method, name, needle, delta) =>
+		client.request(method, { textDocument: { uri: uri(card(name, "html")) }, position: position(cardTemplate, needle, delta) }, 60_000);
+	return {
+		client,
+		workspace,
+		card,
+		loaded: () => [...readFileSync(log, "utf8").matchAll(/Creating ConfiguredProject: (\S+),/g)].map(([, config]) => config.slice(workspace.length + 1)),
+		// What hover and definition answer on `label` inside the `@if` block of an application's template.
+		async insideBlock(name) {
+			const hover = await ask("textDocument/hover", name, "{{ label", 4);
+			const definition = await ask("textDocument/definition", name, "{{ label", 4);
+			return { hover: JSON.stringify(hover?.contents ?? null), definition: [definition ?? []].flat().map((link) => link.targetUri ?? link.uri) };
+		},
+	};
+}
+
+test("a template in a monorepo is checked by its application's config, and its project stays loaded", { timeout: 120_000 }, async (t) => {
+	const { client, workspace, card, loaded, insideBlock } = openMonorepo(t, project, { root: { strictTemplates: false }, app: { strictTemplates: true } });
+	const strictError = (name) =>
+		client.notification(
+			"textDocument/publishDiagnostics",
+			(params) => params.uri === uri(card(name, "html")) && params.diagnostics.some((d) => d.message.includes("'string' is not assignable to type 'number'")),
+			60_000,
+		);
+
+	await client.initialize(workspace);
+	client.open(card("shop", "html"), "html");
+	await strictError("shop");
+	assert.deepEqual((await insideBlock("shop")).definition, [uri(card("shop", "ts"))]);
+
+	client.open(card("admin", "html"), "html");
+	await strictError("admin");
+	assert.deepEqual((await insideBlock("shop")).definition, [uri(card("shop", "ts"))]);
+
+	const reported = client.notifications.filter((n) => n.method === "textDocument/publishDiagnostics").map((n) => n.params.uri);
+	assert.deepEqual([...new Set(reported)].sort(), [uri(card("admin", "html")), uri(card("shop", "html"))]);
+	assert.deepEqual(loaded(), ["apps/shop/tsconfig.json", "apps/shop/tsconfig.app.json", "apps/admin/tsconfig.json", "apps/admin/tsconfig.app.json"]);
+	assert.equal((await client.shutdown()).code, 0);
+});
+
+const strictOff = { strictTemplates: false };
+const applicationOnly = ["apps/shop/tsconfig.json", "apps/shop/tsconfig.app.json"];
+// The projects that tsserver creates for the first template of an application, by what the launcher does with the template.
+const outcomes = {
+	scoped: { title: "is served from its application's project", loaded: applicationOnly },
+	refusedFromConfigs: { title: "stays on the root config, and its component's project is never loaded", loaded: ["apps/shop/tsconfig.json", "tsconfig.json"] },
+	refusedAfterOpen: { title: "stays on the root config, after its component's project was loaded", loaded: [...applicationOnly, "tsconfig.json"] },
+};
+const angular22 = { angular: 22, dependencies: () => project, languageService: "22.3.2", root: {} };
+const angular21Strict = { angular: 21, dependencies: () => angular21, languageService: "21.2.6", root: { strictTemplates: true } };
+const angular21Alone22 = { angular: 21, dependencies: () => angular21Alone, languageService: "22.3.2", root: { strictTemplates: true } };
+const forced = ["--forceStrictTemplates"];
+// [Angular with its language service and the options of the root config, Angular options of the application, whether they come from a package, ngserver flags, outcome]
+const cases = [
+	[angular22, strictOff, false, [], "refusedFromConfigs"],
+	[angular22, strictOff, false, forced, "scoped"],
+	[angular22, strictOff, true, [], "refusedAfterOpen"],
+	[angular22, strictOff, true, forced, "scoped"],
+	[angular22, {}, false, [], "scoped"],
+	[angular22, {}, true, [], "scoped"],
+	[angular21Strict, { fullTemplateTypeCheck: true, strictTemplates: false }, false, [], "scoped"],
+	[angular21Strict, strictOff, false, [], "refusedFromConfigs"],
+	[angular21Strict, strictOff, false, forced, "scoped"],
+	[angular21Alone22, { fullTemplateTypeCheck: true }, false, [], "refusedAfterOpen"],
+	[angular21Alone22, { strictTemplates: true }, false, [], "scoped"],
+];
+
+// Opens the template of one application and asks inside its `@if` block. Returns the projects that tsserver created.
+async function firstTemplate(t, { dependencies, languageService, root }, { app, fromPackage }, editorOptions) {
+	const { client, workspace, card, loaded, insideBlock } = openMonorepo(t, dependencies(), { root, app, fromPackage }, editorOptions);
+
+	await client.initialize(workspace);
+	client.open(card("shop", "html"), "html");
+	const answers = await insideBlock("shop");
+
+	assert.match(answers.hover, /Card\.label: string/);
+	assert.deepEqual(answers.definition, [uri(card("shop", "ts"))]);
+	assert.equal(JSON.parse(/^\[angular-zed\] launch plan: (.*)$/m.exec(client.stderr)[1]).languageService.version, languageService);
+	const created = loaded();
+	assert.equal((await client.shutdown()).code, 0);
+	return created;
+}
+
+for (const [layout, app, fromPackage, args, outcome] of cases) {
+	const flags = args.length ? ` and ${args.join(" ")}` : "";
+	const source = fromPackage ? " from a package" : "";
+	const { title, loaded } = outcomes[outcome];
+	test(`Angular ${layout.angular} under language service ${layout.languageService} with ${JSON.stringify(app)}${source}${flags}: a template ${title} and answers inside a block`, { timeout: 120_000 }, async (t) => {
+		assert.deepEqual(await firstTemplate(t, layout, { app, fromPackage }, { args }), loaded);
+	});
+}
+
+test("under an application that turns strictTemplates off, a template creates the projects it creates without the setting", { timeout: 120_000 }, async (t) => {
+	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...settingOff } = process.env;
+	const without = await firstTemplate(t, angular22, { app: strictOff }, { env: settingOff });
+	const withSetting = await firstTemplate(t, angular22, { app: strictOff }, { env: scopeSetting });
+
+	assert.deepEqual(withSetting, without);
+});
+
+// ngserver publishes diagnostics only for open files, and publishes nothing when a file closes.
+// With the scope the editor must see the same for a component, whether or not the relay keeps it open in ngserver.
+for (const [mode, env] of [
+	["without the scope", process.env],
+	["with the scope", scopeSetting],
+]) {
+	test(`${mode}, a component gets diagnostics only while the editor has it open`, { timeout: 120_000 }, async (t) => {
+		const { client, workspace, card } = openMonorepo(t, project, { root: {}, app: {} }, { env });
+		const html = { uri: uri(card("shop", "html")) };
+		const component = uri(card("shop", "ts"));
+		const forComponent = () => client.notifications.filter((n) => n.method === "textDocument/publishDiagnostics" && n.params.uri === component).length;
+		const templateError = (word) =>
+			client.notification("textDocument/publishDiagnostics", (params) => params.uri === html.uri && params.diagnostics.some((d) => d.message.includes(`'${word}'`)), 60_000);
+		let version = 1;
+		const type = (word) => {
+			const end = { line: 4, character: 0 };
+			client.notify("textDocument/didChange", { textDocument: { ...html, version: ++version }, contentChanges: [{ range: { start: end, end }, text: `{{ ${word} }}\n` }] });
+			return templateError(word);
+		};
+
+		await client.initialize(workspace);
+		client.open(card("shop", "html"), "html");
+		await type("beforeOpen");
+		assert.equal(forComponent(), 0);
+
+		// ngserver computes diagnostics 300 ms after the last change, so each wait below lets one round finish.
+		client.open(card("shop", "ts"), "typescript");
+		await client.notification("textDocument/publishDiagnostics", (params) => params.uri === component, 60_000);
+		await delay(1_000);
+		const whileOpen = forComponent();
+		client.notify("textDocument/didClose", { textDocument: { uri: component } });
+		await delay(1_000);
+		await type("afterClose");
+		await delay(1_000);
+
+		assert.ok(whileOpen > 0);
+		assert.equal(forComponent(), whileOpen);
+		assert.equal((await client.shutdown()).code, 0);
+	});
+}
