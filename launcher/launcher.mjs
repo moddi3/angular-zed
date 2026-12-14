@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
+import { existsSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
@@ -214,23 +214,55 @@ function extendedConfig(from, value) {
 	return `${path}.json`;
 }
 
-// What `pick` takes from a config, merged along `extends`: a config over what it extends, and a later entry of a list
-// over an earlier one.
+// What `pick` takes from a config and its file, merged along `extends`: a config over what it extends, and a later
+// entry of a list over an earlier one.
 function alongExtends(file, config, pick, chain = []) {
 	if (chain.includes(file)) throw new Error(`${file} extends itself`);
 	const inherited = (config.extends ? [config.extends].flat() : []).map((value) => {
 		const parent = extendedConfig(file, value);
 		return alongExtends(parent, readConfig(parent), pick, [...chain, file]);
 	});
-	return Object.assign({}, ...inherited, pick(config));
+	return Object.assign({}, ...inherited, pick(config, file));
 }
 
 // The Angular options of a config as `readConfiguration` (packages/compiler-cli/src/perform_compile.ts) merges them.
 const angularOptions = (file, config) => alongExtends(file, config, (own) => own.angularCompilerOptions ?? own.bazelOptions?.angularCompilerOptions);
 
 // `files`, `include` and `exclude` of a config. TypeScript takes each of them from the nearest config that sets it
-// (`applyExtendedConfig` in src/compiler/commandLineParser.ts).
-const fileSpecs = (file, config) => alongExtends(file, config, (own) => Object.fromEntries(["files", "include", "exclude"].filter((key) => own[key]).map((key) => [key, own[key]])));
+// (`applyExtendedConfig` in src/compiler/commandLineParser.ts). `excludeFrom` is the config that sets `exclude`.
+const fileSpecs = (file, config) =>
+	alongExtends(file, config, (own, from) => ({
+		...Object.fromEntries(["files", "include", "exclude"].filter((key) => own[key]).map((key) => [key, own[key]])),
+		...(own.exclude && { excludeFrom: from }),
+	}));
+
+// At the start of an `exclude` entry, the folder of the config that tsserver loads, whichever config sets the entry.
+const CONFIG_DIR = "${configDir}";
+
+// Whether one of two paths is the other or lies below it. TypeScript compares the paths of a case-insensitive
+// file system without their case, so two paths that differ only in case count as one on every system.
+function onOnePath(a, b) {
+	const below = (path, folder) => {
+		const rest = relative(folder.toLowerCase(), path.toLowerCase());
+		return rest !== ".." && !rest.startsWith(`..${sep}`) && !isAbsolute(rest);
+	};
+	return below(a, b) || below(b, a);
+}
+
+// Whether a config with these `fileSpecs` includes every template below a folder. It has no `files` and no `include`,
+// and no entry of its `exclude` is on one path with the folder. An entry without a wildcard excludes its path and
+// everything below it (`getSubPatternFromSpec` in src/compiler/utilities.ts), and a relative entry starts from
+// the folder of the config that sets it. TypeScript reads `\` in an entry as `/`. False for an entry with a wildcard,
+// which can match any template.
+function includesEveryTemplate(file, { files, include, exclude = [], excludeFrom }, folder) {
+	if (files !== undefined || include !== undefined) return false;
+	return exclude.every((entry) => {
+		if (/[*?]/.test(entry)) return false;
+		const path = entry.replaceAll("\\", "/");
+		const excluded = path.startsWith(CONFIG_DIR) ? resolve(dirname(file), `.${path.slice(CONFIG_DIR.length)}`) : resolve(dirname(excludeFrom), path);
+		return !onOnePath(excluded, folder);
+	});
+}
 
 // The folder's tsconfig.json and every config that it references, directly or through another one, each with
 // its Angular options. tsserver can serve a component of the folder from the project of any of them.
@@ -267,39 +299,24 @@ function configsLeaveBodiesUnchecked(folder, languageServiceVersion) {
 
 // A file name or an `include` pattern that ends in an extension other than `.html` names no template.
 const NAMES_NO_TEMPLATE = /\.(?!html$)[a-z0-9]+$/i;
-const SOURCE_FILE = /(?<!\.d)\.[cm]?tsx?$/;
-// A `template` whose value is a string. The compiler maps the checks of such a template into the TypeScript file
-// (`extractTemplate` in packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts). A template that
-// an expression computes has no place in a file, and the language service reports nothing for it.
-const INLINE_TEMPLATE = /(?<![\w$.])(?:template|"template"|'template')\s*:\s*[^\sA-Za-z_$]/;
-
-// Whether a TypeScript file below a folder may hold such a template. A link counts as one, because it can lead to any file.
-function hasInlineTemplate(folder) {
-	for (const entry of readdirSync(folder, { withFileTypes: true })) {
-		if (entry.name === "node_modules") continue;
-		const path = join(folder, entry.name);
-		if (entry.isDirectory()) {
-			if (hasInlineTemplate(path)) return true;
-		} else if (!entry.isFile() || (SOURCE_FILE.test(entry.name) && INLINE_TEMPLATE.test(readFileSync(path, "utf8")))) {
-			return true;
-		}
-	}
-	return false;
-}
 
 // The configs of a folder whose projects the launcher tells to check templates strictly. Their own options leave
 // template bodies unchecked, so the templates of the folder would otherwise stay on the config above the folder.
-// Empty unless the files settle each point below. Under them a template of the folder gets the diagnostics, hovers
-// and definitions that it has without the scope, and no TypeScript file of the folder gets a new diagnostic.
+// Empty unless the files settle each point below. Under them an external template of the folder gets the diagnostics
+// and definitions that it has without the scope. Its hovers can print an import path another way, because the
+// program of the folder resolves the import with its own `paths`.
 //   - Without the scope, the config above the folder serves the templates of the folder. TypeScript 5.6 and later
-//     look above the folder, because no config of the folder includes a template. The config above has no `files`,
-//     `include` or `exclude`, so it includes every template below it.
+//     look above the folder, because no config of the folder includes a template. The config above includes every
+//     template below the folder (`includesEveryTemplate`).
 //   - That config checks strictly. Its `strictTemplates` is true. Under release 22 the key can also be absent,
 //     with an `@angular/core` of 22 or later, for which the language service leaves an absent key alone.
-//   - No TypeScript file of the folder has an inline template, or host bindings under `typeCheckHostBindings`.
-//     A project of the folder answers for these files too, and the strict check would report new errors in them.
+//   - No config of the folder sets `typeCheckHostBindings`. A project of the folder answers for the TypeScript files
+//     too, and the strict check would report new errors in their host bindings.
 //   - Before release 22 no config of the folder sets `fullTemplateTypeCheck` to false, which is an error next to
 //     a true `strictTemplates`.
+// An inline template of the folder is in a TypeScript file, which a project of the folder serves with and without
+// the scope. It gets the strict check that the config above already gives the external templates. That check can
+// report new errors in it, and it adds hover and definition inside its blocks.
 // `versions` holds the versions of the language service, of TypeScript, and of the `@angular/core` that ngserver is told.
 function strictConfigs(folder, { languageService, typescript, core }) {
 	const major = parseInt(languageService, 10);
@@ -317,12 +334,12 @@ function strictConfigs(folder, { languageService, typescript, core }) {
 		}
 		const file = join(above, "tsconfig.json");
 		const config = readConfig(file);
-		if (Object.keys(fileSpecs(file, config)).length > 0) return [];
+		if (!includesEveryTemplate(file, fileSpecs(file, config), folder)) return [];
 		const { strictTemplates } = angularOptions(file, config);
 		const coreAbove = findPackage("@angular/core", "@angular/core/package.json", above)?.version ?? core;
 		if (strictTemplates !== true && !(major === 22 && strictTemplates === undefined && parseInt(coreAbove, 10) >= 22)) return [];
 
-		return hasInlineTemplate(folder) ? [] : configs.map((each) => each.file);
+		return configs.map((each) => each.file);
 	} catch {
 		return [];
 	}
@@ -966,15 +983,9 @@ function main([projectRoot, workDir, ...extraArgs]) {
 		if (preload.scope) stdio.push("ipc");
 	}
 	// The flag turns the check of template bodies on, whatever the configs say. So does the wrapper for a folder
-	// whose configs `strictConfigs` names. That answer is kept, because it takes a read of every source file of the folder.
-	const strictFolders = new Set();
-	const uncheckedByConfig = (folder) => {
-		if (extraArgs.includes("--forceStrictTemplates") || strictFolders.has(folder)) return false;
-		if (!configsLeaveBodiesUnchecked(folder, versions.languageService)) return false;
-		if (strictConfigs(folder, versions).length === 0) return true;
-		strictFolders.add(folder);
-		return false;
-	};
+	// whose configs `strictConfigs` names.
+	const uncheckedByConfig = (folder) =>
+		!extraArgs.includes("--forceStrictTemplates") && configsLeaveBodiesUnchecked(folder, versions.languageService) && strictConfigs(folder, versions).length === 0;
 	relay(spawn(process.execPath, ngserver, { env, stdio, windowsHide: true }), uncheckedByConfig);
 }
 

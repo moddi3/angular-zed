@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { after, test } from "node:test";
@@ -22,12 +22,11 @@ let projects = 0;
 // An editor on a copy of the `scoped` fixture, served by the fake ngserver and the fake TypeScript in it.
 // `setting` is the `template_project_scope` setting. `angular` replaces the config of the application,
 // `configs` adds files next to it, `root` replaces the config of the root, and `languageService` installs
-// a language service of that version in the project. `installed` gives a package of the project another version,
-// and `linked` names a link in the application to its `src` folder.
+// a language service of that version in the project. `installed` gives a package of the project another version.
 // `lateDiagnostics` makes the server keep its diagnostics until `fake/flush`.
 async function start(
 	t,
-	{ setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, root, languageService, installed = {}, linked, lateDiagnostics = false } = {},
+	{ setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, root, languageService, installed = {}, lateDiagnostics = false } = {},
 ) {
 	const project = join(scratch, folder);
 	cpSync(join(fixtures, "scoped"), project, { recursive: true });
@@ -42,7 +41,6 @@ async function start(
 		writeFileSync(join(project, "node_modules", name, "package.json"), JSON.stringify({ name, version, main: "./index.js" }));
 	};
 	for (const [name, version] of Object.entries(installed)) install(name, version);
-	if (linked) symlinkSync(join(project, "apps/shop/src"), join(project, "apps/shop", linked));
 	if (languageService) {
 		install("@angular/language-service", languageService);
 		writeFileSync(join(project, "node_modules/@angular/language-service/index.js"), "");
@@ -240,6 +238,8 @@ for (const [title, config, files, args, outcome] of configFiles) {
 // then serves its templates and checks them strictly. Each case changes one thing.
 const badge = (metadata) => `import { Component } from "@angular/core";\n\n@Component({ selector: "x-badge", ${metadata} })\nexport class Badge {}\n`;
 const strictRoot = { root: on };
+// A root config that extends `config/base.json`, which sets this `exclude`.
+const inherits = (exclude) => ({ root: { extends: "./config/base.json" }, configs: { "../../config/base.json": { exclude } } });
 const release21 = { languageService: "21.2.6" };
 const core21 = { installed: { "@angular/core": "21.2.6" } };
 // [what changes, the setup of the editor, outcome]
@@ -247,7 +247,18 @@ const withoutScope = [
 	["the layout as it is", {}, strict],
 	["a root config that turns strictTemplates off", { root: off }, untouched],
 	["a root config with an include", { root: { include: ["apps"] } }, untouched],
-	["a root config with an exclude", { root: { exclude: ["dist"] } }, untouched],
+	["a root config that excludes node_modules", { root: { exclude: ["node_modules"] } }, strict],
+	["a root config that excludes dist and node_modules", { root: { exclude: ["dist", "node_modules"] } }, strict],
+	["a root config that excludes the application folder", { root: { exclude: ["apps/shop"] } }, untouched],
+	["a root config that excludes the folder above the application", { root: { exclude: ["./apps/"] } }, untouched],
+	["a root config that excludes that folder under another case", { root: { exclude: ["Apps"] } }, untouched],
+	["a root config that excludes a folder of the application", { root: { exclude: ["apps/shop/src"] } }, untouched],
+	["a root config that excludes templates by a wildcard", { root: { exclude: ["**/*.html"] } }, untouched],
+	["a root config that inherits an exclude of node_modules", inherits(["../node_modules"]), strict],
+	["a root config that inherits an exclude of an apps folder next to the inherited config", inherits(["apps"]), strict],
+	["a root config that inherits an exclude of the folder above the application", inherits(["../apps"]), untouched],
+	["a root config that inherits an exclude of that folder below ${configDir}", inherits(["${configDir}/apps"]), untouched],
+	["a root config that inherits an exclude with a wildcard", inherits(["../**/*.html"]), untouched],
 	["a root config that extends one with files", { root: { extends: "./base.json" }, configs: { "../../base.json": { files: [] } } }, untouched],
 	["a jsconfig.json between the application and the root config", { configs: { "../jsconfig.json": {} } }, untouched],
 	["an application config with no files and no include", { configs: { "tsconfig.json": off } }, untouched],
@@ -255,13 +266,7 @@ const withoutScope = [
 	["an application config that includes templates", { configs: { "tsconfig.json": { include: ["src/**/*.ts", "src/**/*.html"], ...off } } }, untouched],
 	["an application config that includes TypeScript files", { configs: { "tsconfig.json": { include: ["src/**/*.ts"], ...off } } }, strict],
 	["a referenced config that includes every file", { configs: { "tsconfig.json": solution, "tsconfig.app.json": { extends: "./tsconfig.json", include: ["src/**/*"] } } }, untouched],
-	["a component with an inline template", { configs: { "src/badge.ts": badge('template: "<b>badge</b>"') } }, untouched],
-	["a component with an inline template after a comment", { configs: { "src/badge.ts": badge("'template': /* short */ `<b>badge</b>`") } }, untouched],
-	["a component whose template is a constant", { configs: { "src/badge.ts": badge("template: BADGE") } }, strict],
-	["a class with a member named template", { configs: { "src/host.ts": "export class Host {\n\ttemplate: TemplateRef<unknown> | undefined;\n}\n" } }, strict],
-	["an inline template in a declaration file", { configs: { "src/badge.d.ts": badge('template: "<b>badge</b>"') } }, strict],
-	["an inline template in node_modules", { configs: { "node_modules/badge/badge.ts": badge('template: "<b>badge</b>"') } }, strict],
-	["a link in the application, which can lead to any file", { linked: "generated" }, untouched],
+	["a component with an inline template", { configs: { "src/badge.ts": badge('template: "<b>badge</b>"') } }, strict],
 	["typeCheckHostBindings in the application", { angular: { strictTemplates: false, typeCheckHostBindings: true } }, untouched],
 	["TypeScript 5.5", { installed: { typescript: "5.5.4" } }, untouched],
 	["@angular/core 21, for which the language service turns an absent strictTemplates off", core21, untouched],
