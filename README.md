@@ -78,6 +78,34 @@ The flags in this example make completion in expressions faster in a large proje
 
 Do not put the flags in `binary.arguments`. Zed replaces the whole command line with that list, and the server does not start.
 
+## Template edits
+
+`ngserver` builds a new Angular compiler after every edit of an external template, and the new compiler resolves every class of the TypeScript program again. The extension lets `ngserver` keep its compiler. After an edit, the compiler analyzes and resolves only the components that use the changed template.
+
+The extension keeps the compiler only when the edit cannot change what the compiler knows about any other class. In every other case `ngserver` builds a new compiler, as it does without the extension. That happens, for example, while the component of the template has an Angular error, and when the edit changes the `<ng-content>` slots of the component.
+
+A test client ran 969 steps of editing in 6 projects with the change on and off, under 8 releases of the language service from 17.3 to 22.3. After each step, the diagnostics and the answers to hover, definition, completion, reference, rename, and code action requests were the same.
+
+In a generated workspace whose TypeScript program holds 5,807 files, `ngserver` did 33% less work for an edit followed by a completion list and 39% less while a word was typed. On a busy machine that request took 207 ms with the change and 311 ms without it. The server used 31 MB more memory.
+
+The change applies to `@angular/language-service` 17 to 22, from your project or from the extension. An older release, and a release whose code does not match, loads unchanged.
+
+The change is on by default. To turn it off, set `template_edit_reuse` to `false`. Then run `editor: restart language server`.
+
+```json
+{
+  "lsp": {
+    "angular-language-server": {
+      "settings": {
+        "template_edit_reuse": false
+      }
+    }
+  }
+}
+```
+
+[ARCHITECTURE.md](ARCHITECTURE.md#an-edit-of-a-template-keeps-the-compiler) describes the change, why its answers are the same, and how they were compared.
+
 ## Template project scope
 
 In some monorepos a `tsconfig.json` at the root has no `files` and no `include`, so it covers every template in the repository. `ngserver` then serves each external template from one TypeScript program that holds the whole repository. Set `template_project_scope` to serve a template from the project of its component. Then run `editor: restart language server`.
