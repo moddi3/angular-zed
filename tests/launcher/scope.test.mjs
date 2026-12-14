@@ -267,6 +267,16 @@ test("diagnostics of a component that arrive after the relay closed it stay in t
 	assert.deepEqual(await editor.diagnosed(), ["card.ts", "card.html", "list.html"]);
 });
 
+test("diagnostics of a component that arrive after the editor closed its template stay in the relay", options, async (t) => {
+	const editor = await start(t, { lateDiagnostics: true });
+	editor.open("card.html", "html");
+	editor.close("card.html");
+	await eventually(editor.closed, ["card.html", "card.ts"]);
+	await editor.client.request("fake/flush");
+
+	assert.deepEqual(await editor.diagnosed(), ["card.html"]);
+});
+
 test("under configs that turn strictTemplates off, only a component that the editor has open reaches ngserver", options, async (t) => {
 	const editor = await start(t, { angular: strictOff });
 	editor.open("card.ts", "typescript");
