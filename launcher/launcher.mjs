@@ -144,8 +144,11 @@ const SERVER_BACKLOG = 16 * 1024 * 1024;
 const HELD_COMPONENT_POLL_MS = 1000;
 // The extension sets this to "1" when the `template_project_scope` setting is on.
 const SCOPE_SETTING = "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE";
-// The launcher passes `{ tsserverlibrary, languageService }` to its copy inside ngserver in this variable.
-const SCOPE_PRELOAD = "ANGULAR_ZED_SCOPE_PRELOAD";
+// The extension sets this to "0" when the `template_edit_reuse` setting is off.
+const REUSE_SETTING = "ANGULAR_ZED_TEMPLATE_EDIT_REUSE";
+// The launcher tells its copy inside ngserver what to do there, as JSON in this variable.
+// Each key names an entry of `PRELOAD_PARTS`, and its value is the argument of that part.
+const PRELOAD = "ANGULAR_ZED_PRELOAD";
 
 const componentOf = (template) => `${template.slice(0, -".html".length)}.ts`;
 // Windows paths differ in case between the editor's URIs and ngserver's.
@@ -313,6 +316,240 @@ function scopeTemplates({ tsserverlibrary, languageService }) {
 	};
 	report({ scoping: true });
 }
+
+// Runs inside the language service, in `CompilerFactory.getOrCreate` (packages/language-service/src/compiler_factory.ts),
+// when the program of the project is another object than the program of the compiler. Its text is copied into the bundle,
+// so it uses nothing but its parameters: the factory, the new program, the resources that changed since the compiler
+// read them, and `names`, which holds what the bundle itself calls `resourceChangeTicket`, `PerfPhase.ResourceUpdate`
+// and `TraitState.Resolved`.
+//
+// Without it `getOrCreate` builds an incremental compiler: it analyzes every file again that uses a changed resource,
+// resolves every class of the program again, and starts a new template type checker. True means that this function
+// brought the compiler to the state which that would give, so `getOrCreate` keeps the compiler. False means that it
+// changed nothing that the incremental compiler reads, and `getOrCreate` goes on as it does without this function.
+// ARCHITECTURE.md gives the argument for each step.
+function updateResourcesInPlace(factory, program, modified, names) {
+	const compiler = factory.compiler;
+	const current = compiler.getCurrentProgram();
+	const traits = compiler.compilation?.traitCompiler;
+	const checker = compiler.compilation?.templateTypeChecker;
+	const graph = compiler.incrementalCompilation?.depGraph?.nodes;
+	const mode = compiler.options?.compilationMode;
+	// TypeScript hands this object from a program to the next one only when it reuses the whole structure of the program:
+	// the same files, and for each file the same answer to every import.
+	const structure = (of) => (typeof of?.getFileIncludeReasons === "function" ? of.getFileIncludeReasons() : undefined);
+	const none = (list) => list === null || list === undefined || list.length === 0;
+	const absent = (value) => value === null || value === undefined;
+
+	// Whether two values that the compiler derived from the same source are alike. A syntax node of a file is alike
+	// only to itself. A node that the compiler made is alike to another of the same kind, text and origin.
+	const pairs = new Map();
+	const made = ["kind", "escapedText", "text", "original", "expression", "name", "left", "right", "typeName"];
+	const alike = (a, b) => {
+		if (a === b) return true;
+		if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+		if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+		if (pairs.get(a) === b) return true;
+		pairs.set(a, b);
+		if (typeof a.kind === "number" && typeof a.pos === "number" && typeof a.end === "number") {
+			return a.pos < 0 && b.pos < 0 && made.every((key) => alike(a[key], b[key]));
+		}
+		if (a instanceof Map || a instanceof Set) {
+			const left = [...a];
+			const right = [...b];
+			return left.length === right.length && left.every((entry, index) => alike(entry, right[index]));
+		}
+		const keys = Object.keys(a);
+		return keys.length === Object.keys(b).length && keys.every((key) => Object.hasOwn(b, key) && alike(a[key], b[key]));
+	};
+
+	// What `register` of a handler tells the rest of the compilation about a class: every call that it makes on
+	// a part of the handler, with the arguments. The calls are recorded and not made.
+	const registered = (handler, clazz, analysis) => {
+		const calls = [];
+		if (typeof handler.register !== "function") return calls;
+		const part = (name) => new Proxy({}, { get: (_, method) => (...args) => void calls.push([name, method, args]) });
+		const recording = new Proxy(handler, {
+			get: (target, name) => (target[name] !== null && typeof target[name] === "object" ? part(name) : target[name]),
+		});
+		handler.register.call(recording, clazz, analysis);
+		return calls;
+	};
+
+	try {
+		// The compiler has analyzed the program, compiles in full mode, and has the parts that this function works on.
+		if (!(traits?.fileToClasses instanceof Map) || !(traits.classes instanceof Map) || !(graph instanceof Map)) return false;
+		if (typeof checker?.invalidateClass !== "function" || !("currentProgram" in compiler)) return false;
+		if (mode !== undefined && mode !== "full") return false;
+		// The new program has the structure, the options and the files of the compiler's program, except for resource files.
+		if (structure(program) === undefined || structure(program) !== structure(current)) return false;
+		if (current.getCompilerOptions() !== program.getCompilerOptions()) return false;
+		const oldFiles = current.getSourceFiles();
+		const newFiles = program.getSourceFiles();
+		if (oldFiles.length !== newFiles.length) return false;
+		for (let index = 0; index < newFiles.length; index++) {
+			const file = newFiles[index];
+			if (file !== oldFiles[index] && !(file.fileName === oldFiles[index].fileName && factory.adapter.isResource(file))) return false;
+		}
+
+		// The work below counts as a resource update in the log, as it does in `NgCompiler.updateWithChangedResources`.
+		const { perfRecorder } = names.ticket(compiler, modified);
+		compiler.livePerfRecorder = perfRecorder;
+		compiler.delegatingPerfRecorder.target = perfRecorder;
+		return perfRecorder.inPhase(names.phase, () => {
+			// The incremental compiler would analyze again every file that uses a changed resource,
+			// and every file whose analysis failed before. This function leaves a failed analysis to it.
+			const files = new Set();
+			for (const [file, node] of graph) {
+				if (node.failedAnalysis) return false;
+				for (const resource of modified) if (node.usesResources.has(resource)) files.add(file);
+			}
+			compiler.resourceManager.invalidate();
+			const classes = [];
+			const fresh = [];
+			for (const file of files) {
+				const declared = traits.fileToClasses.get(file);
+				if (declared === undefined) return false;
+				for (const clazz of declared) {
+					const record = traits.classes.get(clazz);
+					// No class of the file has a diagnostic now, and none gets one below, so the diagnostics of the file stay empty.
+					if (record === undefined || !none(record.metaDiagnostics)) return false;
+					classes.push(clazz);
+					for (const trait of record.traits) {
+						if (trait.state !== names.resolved || !none(trait.analysisDiagnostics) || !none(trait.resolveDiagnostics)) return false;
+						// Only a handler with `updateResources` reads resources. Its trait is analyzed and resolved again,
+						// with the functions that the incremental compiler would call.
+						const { handler } = trait;
+						if (handler.updateResources === undefined) continue;
+						if (trait.analysis === null || trait.resolution === null || typeof handler.resolve !== "function") return false;
+						const analyzed = handler.analyze(clazz, trait.detected.metadata);
+						const { analysis } = analyzed;
+						if (absent(analysis) || !none(analyzed.diagnostics)) return false;
+						// The resolve of a component with deferred imports reads what the resolve of other components wrote.
+						if (!absent(trait.analysis.rawDeferredImports) || !absent(analysis.rawDeferredImports)) return false;
+						// Other classes keep what they derived from this component, so it must tell them what it told them before.
+						if (!alike(registered(handler, clazz, trait.analysis), registered(handler, clazz, analysis))) return false;
+						const symbol = trait.symbol === null ? null : handler.symbol(clazz, analysis);
+						if (trait.symbol !== null && symbol === null) return false;
+						const resolved = handler.resolve(clazz, analysis, symbol);
+						if (absent(resolved.data) || !none(resolved.diagnostics) || resolved.reexports !== undefined) return false;
+						fresh.push({ trait, analysis, resolution: resolved.data, symbol });
+					}
+				}
+			}
+			// Nothing above changed what the incremental compiler reads. From here on the compiler takes the new state.
+			for (const { trait, analysis, resolution, symbol } of fresh) {
+				trait.analysis = analysis;
+				trait.resolution = resolution;
+				if (symbol !== null) Object.assign(trait.symbol, symbol);
+			}
+			for (const clazz of classes) checker.invalidateClass(clazz);
+			compiler.currentProgram = program;
+			return true;
+		});
+	} catch {
+		return false;
+	}
+}
+
+// The test in `CompilerFactory.getOrCreate` that keeps the compiler for the same program. The fast path goes before it.
+const SAME_PROGRAM = "if (this.compiler !== null && program === this.compiler.getCurrentProgram()) {";
+const LANGUAGE_SERVICE_BUNDLE = join("@angular", "language-service", "bundles", "language-service.js");
+// The texts of the bundle that follow the names which the fast path needs: its `PerfPhase` and its `TraitState`.
+// They are in `NgCompiler.updateWithChangedResources` (packages/compiler-cli/src/ngtsc/core/src/compiler.ts)
+// and `TraitCompiler.updateResources` (packages/compiler-cli/src/ngtsc/transform/src/compilation.ts).
+const AFTER_PERF_PHASE = ".ResourceUpdate, () => {";
+const AFTER_TRAIT_STATE = ".Resolved || trait.handler.updateResources === undefined) {";
+// Every other name of the language service that `updateResourcesInPlace` reads or writes, as the bundle spells it.
+// Releases 17.3.12 to 22.3.3 hold each of them.
+const BUNDLE_NAMES = [
+	"const ticket = resourceChangeTicket(this.compiler, modifiedResourceFiles);",
+	"this.livePerfRecorder = perfRecorder;",
+	"this.delegatingPerfRecorder.target = perfRecorder;",
+	"this.resourceManager.invalidate();",
+	"this.compilation.traitCompiler.updateResources(clazz);",
+	"this.compilation.templateTypeChecker.invalidateClass(clazz);",
+	"this.currentProgram = inputProgram;",
+	"this.incrementalCompilation.depGraph",
+	"usesResources: new Set(),",
+	"failedAnalysis: false,",
+	"metaDiagnostics: null,",
+	"this.analysisDiagnostics = ",
+	"this.resolveDiagnostics = ",
+	"this.resolution = resolution;",
+	"trait.handler.analyze(clazz, trait.detected.metadata",
+	"handler.resolve(clazz, trait.analysis, trait.symbol);",
+	"const symbol = handler.symbol(decl, analysis);",
+	"trait.handler.register(clazz, result.analysis);",
+];
+
+// Gives the memory of a buffer back at once. Without it a process that loaded the bundle kept 25 MB more
+// for the two buffers below. A small buffer shares its memory with other buffers, so it is left to Node.
+function release(buffer) {
+	if (buffer.buffer.byteLength === buffer.byteLength) buffer.buffer.transfer?.(0);
+}
+
+// The name that a bundle puts right before a text which it holds exactly once.
+function nameBefore(bundle, text) {
+	const at = bundle.indexOf(text);
+	if (at < 0 || at !== bundle.lastIndexOf(text)) return undefined;
+	return /[\w$]+$/.exec(bundle.subarray(Math.max(0, at - 64), at).toString())?.[0];
+}
+
+// A bundle that reports a diagnostic for deferred imports holds the first text, and the fast path then needs the second
+// to find the components that have such imports.
+const DEFERRED_IMPORTS_DIAGNOSTIC = "getNonRemovableDeferredImports(";
+const DEFERRED_IMPORTS_OF_ANALYSIS = "analysis.rawDeferredImports";
+
+// The text of a language service bundle with the fast path in `getOrCreate`.
+// Undefined for a release other than 17 to 22, for a bundle that does not hold the test exactly once or lacks
+// a name that the fast path uses, and when anything cannot be read. The answers of releases 15 and 16 were not
+// compared with and without the fast path, so they load as they are.
+//
+// `LanguageServiceAdapter.readResource` (packages/language-service/src/adapters.ts) adds every template it reads
+// as a root file of the project. An edit of a template therefore creates a new `ts.Program`, the test fails,
+// and `getOrCreate` builds an incremental compiler. The compiler reads a resource through the adapter and not
+// from the program, so such a program is a resource change.
+function withFastPath(bundleFile) {
+	try {
+		const major = parseInt(JSON.parse(readFileSync(join(dirname(bundleFile), "..", "package.json"), "utf8")).version, 10);
+		if (!(major >= 17 && major <= 22)) return undefined;
+		// The bundle is changed as bytes, and Node keeps the text of so large a buffer outside the JavaScript heap,
+		// as it does for the file. A string put together in JavaScript would add 28 MB to the heap of ngserver.
+		const bundle = readFileSync(bundleFile);
+		const at = bundle.indexOf(SAME_PROGRAM);
+		if (at < 0 || at !== bundle.lastIndexOf(SAME_PROGRAM) || !BUNDLE_NAMES.every((name) => bundle.includes(name))) return undefined;
+		if (bundle.includes(DEFERRED_IMPORTS_DIAGNOSTIC) && !bundle.includes(DEFERRED_IMPORTS_OF_ANALYSIS)) return undefined;
+		const phase = nameBefore(bundle, AFTER_PERF_PHASE);
+		const state = nameBefore(bundle, AFTER_TRAIT_STATE);
+		if (phase === undefined || state === undefined) return undefined;
+		const names = `{ ticket: resourceChangeTicket, phase: ${phase}.ResourceUpdate, resolved: ${state}.Resolved }`;
+		const fastPath = `if (this.compiler !== null && program !== this.compiler.getCurrentProgram() && (${updateResourcesInPlace})(this, program, modifiedResourceFiles, ${names})) { return this.compiler; } `;
+		const changed = Buffer.concat([bundle.subarray(0, at), Buffer.from(fastPath), bundle.subarray(at)]);
+		release(bundle);
+		const text = changed.toString();
+		release(changed);
+		return text;
+	} catch {
+		return undefined;
+	}
+}
+
+// Runs inside ngserver, which loads this file with `--import`.
+// ngserver loads the language service with `require`, from the project or from the work dir.
+// Every other file, and a bundle that `withFastPath` leaves alone, loads as it does without this function.
+function reuseCompilerOnResourceEdits() {
+	const load = require.extensions[".js"];
+	if (typeof load !== "function" || typeof require("node:module").prototype._compile !== "function") return;
+	require.extensions[".js"] = (module, fileName) => {
+		const bundle = fileName.endsWith(LANGUAGE_SERVICE_BUNDLE) ? withFastPath(fileName) : undefined;
+		if (bundle === undefined) return load(module, fileName);
+		module._compile(bundle, fileName);
+	};
+}
+
+// What the launcher's copy does inside ngserver, by the key of the preload that asks for it.
+const PRELOAD_PARTS = { reuse: reuseCompilerOnResourceEdits, scope: scopeTemplates };
 
 function edited(lines, { range, text }) {
 	if (!range) return text.split(EOL);
@@ -609,26 +846,35 @@ function main([projectRoot, workDir, ...extraArgs]) {
 	const env = { ...process.env, NODE_COMPILE_CACHE: resolve(workDir, "compile-cache") };
 	const ngserver = [...process.execArgv, outcome.entry, ...outcome.plan.ngserverArgs];
 	const stdio = ["pipe", "pipe", "inherit"];
+	const preload = {};
+	if (env[REUSE_SETTING] !== "0") preload.reuse = true;
 	// `--tsdk` makes ngserver load a TypeScript that the plan does not know.
-	if (env[SCOPE_SETTING] === "1" && !extraArgs.includes("--tsdk") && process.allowedNodeEnvironmentFlags.has("--import")) {
+	if (env[SCOPE_SETTING] === "1" && !extraArgs.includes("--tsdk")) {
 		const { typescript, languageService } = outcome.plan;
 		const location = resolve(typescript.from === "project" ? projectRoot : workDir);
 		const tsserverlibrary = require.resolve("typescript/lib/tsserverlibrary", { paths: [location] });
-		env[SCOPE_PRELOAD] = JSON.stringify({ tsserverlibrary, languageService: languageService.version });
+		preload.scope = { tsserverlibrary, languageService: languageService.version };
+	}
+	if (Object.keys(preload).length > 0 && process.allowedNodeEnvironmentFlags.has("--import")) {
+		env[PRELOAD] = JSON.stringify(preload);
 		ngserver.splice(process.execArgv.length, 0, "--import", pathToFileURL(import.meta.filename).href);
-		stdio.push("ipc");
+		// The scope reports to the relay over this channel.
+		if (preload.scope) stdio.push("ipc");
 	}
 	// The flag turns the check of template bodies on, whatever the configs say.
 	const uncheckedByConfig = (folder) => !extraArgs.includes("--forceStrictTemplates") && configsLeaveBodiesUnchecked(folder, outcome.plan.languageService.version);
 	relay(spawn(process.execPath, ngserver, { env, stdio, windowsHide: true }), uncheckedByConfig);
 }
 
-if (process.env[SCOPE_PRELOAD] && process.send) {
-	const preload = process.env[SCOPE_PRELOAD];
-	delete process.env[SCOPE_PRELOAD];
-	try {
-		scopeTemplates(JSON.parse(preload));
-	} catch {}
+if (process.env[PRELOAD]) {
+	const preload = process.env[PRELOAD];
+	delete process.env[PRELOAD];
+	// A part that fails leaves ngserver as it is without that part.
+	for (const [part, argument] of Object.entries(JSON.parse(preload))) {
+		try {
+			PRELOAD_PARTS[part](argument);
+		} catch {}
+	}
 } else if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
 	main(process.argv.slice(2));
 }
