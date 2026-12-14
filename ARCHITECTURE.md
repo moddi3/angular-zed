@@ -123,6 +123,22 @@ The relay is one more Node process. It used 53 to 57 MB of resident memory in 3 
 
 The launcher sets `NODE_COMPILE_CACHE` for `ngserver` to the `compile-cache` directory in the work dir. Node 22.1 and later write compiled code there when the server exits and read it at the next start. An older Node ignores the variable. On `ng new` 22 with Node 26.15.0, a warm cache cut the time from process start to the `initialize` answer from 363 ms (350 to 402) to 211 ms (202 to 224). The first template diagnostic arrived after 1.30 s (1.26 to 1.36), down from 1.48 s (1.46 to 1.55). Each figure is the median and range of 10 runs, and the two sides alternated run by run. The cache took 14 MB.
 
+### `ngserver` keeps its own file watchers
+
+VS Code starts `ngserver` with `--useClientSideFileWatcher` by default. Angular describes that setting as "greater than 10x faster initialization" in large repositories ([`package.json` L159-L163](https://github.com/angular/angular/blob/5dd2c450a1caaaadb11ccdb9b323b3f152883375/vscode-ng-language-service/package.json#L159-L163)). With the flag, `ngserver` opens no file watchers. It learns about changes on disk only from `workspace/didChangeWatchedFiles` ([`server_host.ts` L66-L151](https://github.com/angular/angular/blob/5dd2c450a1caaaadb11ccdb9b323b3f152883375/vscode-ng-language-service/server/src/server_host.ts#L66-L151)). `ngserver` never asks the editor for these events. The VS Code client watches `**/tsconfig.json`, `**/*.ts`, `**/*.html`, and `**/package.json` for it ([`client.ts` L66-L77](https://github.com/angular/angular/blob/5dd2c450a1caaaadb11ccdb9b323b3f152883375/vscode-ng-language-service/client/src/client.ts#L66-L77)).
+
+The launcher does not pass the flag. A test client opened three templates of two Nx workspaces on macOS. It counted the instructions that the `ngserver` process retired from its start to the first diagnostics, in 3 alternating runs for each side.
+
+| Template | Without the flag | With the flag | Open files without and with the flag |
+|---|---|---|---|
+| Angular 22.2.7, program of 8,394 files, first template | 157.3 billion | 155.3 billion | 5,307 and 16 |
+| Angular 22.2.7, program of 8,394 files, second template | 148.1 billion | 145.8 billion | 5,307 and 16 |
+| Angular 21.2.6, program of 7,618 files | 136.6 billion | 134.5 billion | 4,706 and 16 |
+
+The flag closed about 5,300 file handles and saved 1.3% to 1.6% of the work. The ranges of the two sides did not overlap. An edit and the completion after it differed by less than 3% in either direction. Wall time varied more between runs than the difference. Linux and Windows were not measured.
+
+With the flag, `ngserver` would see a branch switch or generated code only if Zed reported it. The relay would also have to register the watched files with Zed for `ngserver`. That risk buys less than 2% of a start, so the extension keeps the file watchers of `ngserver`.
+
 ## A setting serves a template from the project of its component
 
 tsserver looks for the config of an opened file in every folder above the file. TypeScript 5.6 and later continue the search above a config that does not include the file. `ngserver` registers `.html` as an extra file extension ([`session.ts` L180-L189](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L180-L189)), so a config with no `files` and no `include` includes every template below it. Some monorepos keep such a config at the root. tsserver then builds one program for the whole repository, and `ngserver` serves the template from it. The template is also checked with the Angular options of the root config.
@@ -481,6 +497,7 @@ Each row gives the decision and its evidence.
 | One completion list for each typed word | adopt | the reused list equals a fresh list in 10,169 of 10,222 checked steps |
 | Node compile cache for `ngserver` | adopt | `initialize` answered in 211 ms with a warm cache and in 363 ms without |
 | Config search for a template stops at its project folder, and the relay keeps its component open | opt-in setting | an application template is served from a program of 3,252 files, down from 5,807. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template. An application that turns template checks off would lose hover inside blocks, so the launcher keeps its templates on the root config |
+| `--useClientSideFileWatcher` | reject | on macOS it saved 1.3% to 1.6% of the work to open a template in two Nx workspaces. `ngserver` would then miss any change on disk that Zed does not report |
 | `--includeCompletionsForModuleExports false` by default | reject | it cut a completion from 1,649 ms to 1,071 ms, and it removes the quick fix that imports a component. The `ngserver_arguments` setting passes the flags |
 | Custom requests as code actions | defer | the relay does not offer them yet |
 | `--disableBlockSyntax` | reject | `ngserver` parses the flag and never uses it |
@@ -505,7 +522,6 @@ The benchmark client has not run Zed itself. A scripted test run in Zed has to a
 
 - Do `ngserver` and an HTML server list the same HTML elements twice in a template? Setting `html.suggest.html5: false` on `angular-html-language-server` could remove the copies.
 - Does vtsls or `ngserver` come first for rename by default?
-- Does Zed send `workspace/didChangeWatchedFiles`? `ngserver` starts faster with `--useClientSideFileWatcher`, but only when the editor sends these events.
 - Which `file_types` globs does Zed accept for templates such as `src/app/**/*.html`?
 - Does Zed's Prettier format `app.html` with the `angular` parser from the project's `.prettierrc`?
 - Does `angular-oxfmt` format templates on save when you set it as the `formatter`?
