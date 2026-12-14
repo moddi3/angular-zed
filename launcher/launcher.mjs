@@ -373,13 +373,16 @@ function forwardTo(sink, source, backlog = 0) {
 // A component that the editor has open keeps the editor's text.
 // When the editor closes it, ngserver gets the text on disk in place of the `didClose`.
 // ngserver publishes diagnostics only for open files and publishes nothing when a file closes, so its diagnostics
-// for a component that only the relay has open stay in the relay.
-// `held` and `opened` are keyed by path, because ngserver encodes a URI differently from the editor.
+// for a file in `fromDisk`, which the relay opened and the editor has not opened since, stay in the relay.
+// They stay after the relay closes the file too, because the wrapper reports a refusal over IPC, and that
+// report can arrive before diagnostics that ngserver wrote earlier.
+// `held`, `opened` and `fromDisk` are keyed by path, because ngserver encodes a URI differently from the editor.
 function relay(server, uncheckedByConfig) {
 	const toServer = forwardTo(server.stdin, process.stdin, SERVER_BACKLOG);
 	const toClient = forwardTo(process.stdout, server.stdout);
 	const documents = new Map();
 	const opened = new Set();
+	const fromDisk = new Set();
 	const held = new Map();
 	const refusedRoots = new Set();
 	let holding = false;
@@ -436,6 +439,7 @@ function relay(server, uncheckedByConfig) {
 		try {
 			const textDocument = { uri, languageId: "typescript", version: 0, text: readFileSync(path, "utf8") };
 			toServer(frame({ method: "textDocument/didOpen", params: { textDocument } }));
+			fromDisk.add(uriKey(uri));
 			return true;
 		} catch {
 			return false;
@@ -501,6 +505,7 @@ function relay(server, uncheckedByConfig) {
 		const key = uriKey(uri);
 		if (method === "textDocument/didOpen") {
 			opened.add(key);
+			fromDisk.delete(key);
 			if (uri.endsWith(".html")) hold(uri);
 			return false;
 		}
@@ -562,7 +567,7 @@ function relay(server, uncheckedByConfig) {
 		}
 		if (String(message?.method).startsWith("angular/")) endSession();
 		const about = message?.method === "textDocument/publishDiagnostics" ? uriKey(message.params?.uri) : undefined;
-		if (held.has(about) && !opened.has(about)) return;
+		if (fromDisk.has(about)) return;
 		toClient(raw);
 		if (!isResponse || !session || message.id !== session.lead) return;
 		try {

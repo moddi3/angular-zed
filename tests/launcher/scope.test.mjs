@@ -22,7 +22,8 @@ let projects = 0;
 // An editor on a copy of the `scoped` fixture, served by the fake ngserver and the fake TypeScript in it.
 // `setting` is the `template_project_scope` setting. `angular` replaces the config of the application,
 // `configs` adds files next to it, and `languageService` installs a language service of that version in the project.
-async function start(t, { setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, languageService } = {}) {
+// `lateDiagnostics` makes the server keep its diagnostics until `fake/flush`.
+async function start(t, { setting = true, typescript = "", args = [], folder = `project-${projects++}`, angular, configs = {}, languageService, lateDiagnostics = false } = {}) {
 	const project = join(scratch, folder);
 	cpSync(join(fixtures, "scoped"), project, { recursive: true });
 	if (angular !== undefined) writeFileSync(join(project, "apps/shop/tsconfig.json"), typeof angular === "string" ? angular : JSON.stringify({ files: [], angularCompilerOptions: angular }));
@@ -38,6 +39,7 @@ async function start(t, { setting = true, typescript = "", args = [], folder = `
 	}
 	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...env } = process.env;
 	if (setting) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "1";
+	if (lateDiagnostics) env.FAKE_HOLD_DIAGNOSTICS = "1";
 	const client = new Client(process.execPath, [launcher, project, workDir, ...args], { env: { ...env, FAKE_TYPESCRIPT: typescript } });
 	t.after(() => client.kill());
 	await client.initialize(project);
@@ -251,6 +253,17 @@ test("templates opened in one burst are opened as before, and only a component t
 			["list.html", editor.config()],
 		],
 	);
+	assert.deepEqual(await editor.diagnosed(), ["card.ts", "card.html", "list.html"]);
+});
+
+test("diagnostics of a component that arrive after the relay closed it stay in the relay", options, async (t) => {
+	const editor = await start(t, { ...refusedAfterOpen, lateDiagnostics: true });
+	editor.open("card.ts", "typescript");
+	editor.open("card.html", "html");
+	editor.open("list.html", "html");
+	await eventually(editor.closed, ["list.ts"]);
+	await editor.client.request("fake/flush");
+
 	assert.deepEqual(await editor.diagnosed(), ["card.ts", "card.html", "list.html"]);
 });
 
