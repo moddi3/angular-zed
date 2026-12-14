@@ -389,18 +389,18 @@ The relay decides only what the files settle. In every other case it opens the c
 
 A relay that skips a component by mistake only gives up the smaller program. A template whose component Zed has open still passes through the wrapper, which then checks the project of that component as before.
 
-Tests run each case below on a real `ngserver`. They ask for hover and definition inside an `@if` block, and they read from the tsserver log which projects exist. In every case the template answers inside the block. One more test opens the third case with the setting off and with the setting on, and compares the projects that tsserver created. Each application in these cases has a component with an inline template, so none of them gets the strict check of the next section.
+Tests run each case below on a real `ngserver`. They ask for hover and definition inside an `@if` block, and they read from the tsserver log which projects exist. In every case the template answers inside the block. One more test opens the third case with the setting off and with the setting on, and compares the projects that tsserver created. Each root config in these cases checks strictly. An application that only turns `strictTemplates` off would get the strict check of the next section. The applications that stay on the root config therefore also set `typeCheckHostBindings`, or they take their options from a package.
 
 | `@angular/core` | Language service | Options of the application | Flag | Template is scoped |
 |---|---|---|---|---|
 | 22.3.2 | 22.3.2 | no `strictTemplates` key | | yes |
 | 22.3.2 | 22.3.2 | no `strictTemplates` key, from a package | | yes |
-| 22.3.2 | 22.3.2 | `strictTemplates: false` | | no, decided from the config files |
+| 22.3.2 | 22.3.2 | `strictTemplates: false`, `typeCheckHostBindings: true` | | no, decided from the config files |
 | 22.3.2 | 22.3.2 | `strictTemplates: false` | `--forceStrictTemplates` | yes |
 | 22.3.2 | 22.3.2 | `strictTemplates: false`, from a package | | no, decided after the open |
 | 22.3.2 | 22.3.2 | `strictTemplates: false`, from a package | `--forceStrictTemplates` | yes |
 | 21.2.6 | 21.2.6 | `fullTemplateTypeCheck: true`, `strictTemplates: false` | | yes |
-| 21.2.6 | 21.2.6 | `strictTemplates: false` | | no, decided from the config files |
+| 21.2.6 | 21.2.6 | `strictTemplates: false`, `typeCheckHostBindings: true` | | no, decided from the config files |
 | 21.2.6 | 21.2.6 | `strictTemplates: false` | `--forceStrictTemplates` | yes |
 | 21.2.6 | 22.3.2 | `fullTemplateTypeCheck: true` | | no, decided after the open |
 | 21.2.6 | 22.3.2 | `strictTemplates: true` | | yes |
@@ -409,7 +409,7 @@ Tests run each case below on a real `ngserver`. They ask for hover and definitio
 
 ### An application below a strict root config keeps the strict check
 
-An application can turn `strictTemplates` off below a root config that checks strictly. Without the scope the root config serves the templates of that application, so Zed shows the strict check in them. The projects of the application check no template bodies. The guard above would therefore keep these templates on the root config, with the program of the whole repository.
+An application can turn `strictTemplates` off below a root config that checks strictly. Without the scope the root config serves the external templates of that application, so Zed shows the strict check in them. The projects of the application check no template bodies. The guard above would therefore keep these templates on the root config, with the program of the whole repository.
 
 `--forceStrictTemplates` does not fit, because it turns the strict check on in every project. In a generated workspace, an application that serves its own templates went from 4 diagnostics to 20 in its 25 templates under the flag.
 
@@ -418,46 +418,61 @@ The flag is one key of the configuration that `ngserver` sets for the Angular pl
 The launcher adds the key only when the config files settle every point below. It reads them when tsserver loads the config of a project, and when the relay sees the first template of a folder.
 
 - No config of the application includes a template. Each of them has `files` or `include`, and every entry ends in an extension other than `.html`. tsserver then looks above the folder of the application, which TypeScript 5.6 and later do.
-- The nearest config above the folder has no `files`, no `include`, and no `exclude`, so it includes every template below it. No `jsconfig.json` lies between that config and the folder. Without the scope this config serves the templates of the application.
+- The nearest config above the folder has no `files` and no `include`. No `jsconfig.json` lies between that config and the folder. Without the scope this config serves the templates of the application.
+- No entry of the `exclude` of that config covers a file of the application. For a template, tsserver tests the path of the template against the `exclude` ([`editorServices.ts` L4491-L4531](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/server/editorServices.ts#L4491-L4531)). An entry without `*` and `?` excludes one path and everything below it ([`commandLineParser.ts` L4070-L4082](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/compiler/commandLineParser.ts#L4070-L4082)). The launcher accepts such an entry unless it is the folder of the application, a folder above that folder, or a path below it. TypeScript compares paths without their case on a file system that ignores case, so the launcher always compares them that way. An entry with a wildcard fails the point, because it can match any template.
+- TypeScript takes `exclude` from the nearest config along `extends` that sets it. A relative entry starts from the folder of the config that sets it, and `${configDir}` at the start of an entry is the folder of the config that tsserver loads ([`commandLineParser.ts` L3458-L3477](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/compiler/commandLineParser.ts#L3458-L3477)). The launcher reads the entries the same way.
 - That config checks strictly. Its `strictTemplates` is true. Under release 22 the key can also be absent when `@angular/core` is 22 or later, because the language service then leaves the key alone.
-- No TypeScript file below the folder gives `template` a string. A project of the application also answers for these files, and the compiler reports the checks of such a template in the TypeScript file ([`resources.ts` L138-L205](https://github.com/angular/angular/blob/v22.3.2/packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts#L138-L205)). A strict check would report new errors there. A template that an expression computes does not count, because the language service reports nothing for it ([`language_service.ts` L1224-L1244](https://github.com/angular/angular/blob/v22.3.2/packages/language-service/src/language_service.ts#L1224-L1244)).
 - The application does not set `typeCheckHostBindings`, which puts the checks of host bindings into TypeScript files.
 - Before release 22, no config of the application sets `fullTemplateTypeCheck` to false. That value is a config error next to a true `strictTemplates` ([`compiler.ts` L1765-L1785](https://github.com/angular/angular/blob/v21.2.6/packages/compiler-cli/src/ngtsc/core/src/compiler.ts#L1765-L1785)).
 
 When a point fails or a file cannot be read, the launcher adds nothing, and the templates stay on the root config as before.
 
-Two answers change in the TypeScript files of such an application. `ngserver` turns rename off in a project that suggests strict templates ([`session.ts` L341-L359](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L341-L359)). The project no longer suggests them, so rename works there. Find-references on a class member now also lists the uses inside `@if`, `@for`, and `<ng-template>`. In the generated workspace below, it listed one use in the template of a component before and three after. The templates of the application already get both answers from the root config.
+An external template of such an application keeps its diagnostics and its definitions. A hover can print an import path in another way. The program of the application resolves the import through the `paths` of the application, where the root program printed a relative path.
+
+An inline template is part of a TypeScript file, and the compiler reports its checks in that file ([`resources.ts` L138-L205](https://github.com/angular/angular/blob/v22.3.2/packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts#L138-L205)). A project of the application serves the file with and without the scope. Without the scope that project checks no template bodies. With the scope it checks strictly, so an inline template gets the check that the root config already gives the external templates. The check can report errors that the file did not show before. It also adds hover and definition inside `@if`, `@for`, and `<ng-template>`.
+
+A test client measured the change in a large Angular 22 workspace. It compared every file of such an application with the setting off and with the setting on.
+
+- The 111 component files had no diagnostics on either side. Inside the blocks of their inline templates, hover returned nothing at 57 identifiers with the setting off and at 2 with it on. Definition answered nowhere inside those blocks with the setting off, and it answered with the setting on. One hover changed from `any` to `string`.
+- The 89 external templates had 216 diagnostics on both sides and the same definitions. Three hovers differed only in the import path that they print.
+
+Two more answers change in the TypeScript files of such an application. `ngserver` turns rename off in a project that suggests strict templates ([`session.ts` L341-L359](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L341-L359)). The project no longer suggests them, so rename works there. Find-references on a class member now also lists the uses inside `@if`, `@for`, and `<ng-template>`. In the generated workspace below, it listed one use in the template of a component before and three after. The external templates of the application already get both answers from the root config.
 
 The other Angular options and the TypeScript options of a template come from the application, as they do for every scoped template.
 
-The launcher decides when tsserver loads the config of a project. After you add the first inline template to such an application, restart the language server.
-
 Two other designs were set aside. A second project that checks strictly and serves only the templates would leave the TypeScript files on the project that they have. tsserver keeps one project for each config file, so the second project needs a config file that is not in the repository, and tsserver holds two programs of the application while a TypeScript file is open. The other design opens a template without the scope first, to learn which config serves it and how that config checks. That open loads the program of the whole repository, which is the cost that the scope removes.
 
-Tests run each case below on a real `ngserver`, in an application whose config is a solution with `"files": []`. They ask for hover and definition inside an `@if` block and read from the tsserver log which projects exist.
+Tests run each case below on a real `ngserver`, in an application whose config is a solution with `"files": []`. The application has a component with an inline template. The tests ask for hover and definition inside an `@if` block of an external template and read from the tsserver log which projects exist.
 
-| `@angular/core` | Language service | Root config | Application | Inline template | Template is scoped |
-|---|---|---|---|---|---|
-| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false` | yes | no, decided from the config files |
-| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false` | no | yes, with the strict check |
-| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false`, from a package | no | no, decided after the open |
-| 21.2.6 | 21.2.6 | `strictTemplates: true` | `strictTemplates: false` | no | yes, with the strict check |
-| 21.2.6 | 22.3.2 | `strictTemplates: true` | `strictTemplates: false` | no | yes, with the strict check |
+| `@angular/core` | Language service | Root config | Application | Template is scoped |
+|---|---|---|---|---|
+| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false` | yes, with the strict check |
+| 22.3.2 | 22.3.2 | no `strictTemplates` key, `exclude` of `dist` and `node_modules` | `strictTemplates: false` | yes, with the strict check |
+| 22.3.2 | 22.3.2 | no `strictTemplates` key, `exclude` of `**/*.spec.ts` | `strictTemplates: false` | no, decided from the config files |
+| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false`, `typeCheckHostBindings: true` | no, decided from the config files |
+| 22.3.2 | 22.3.2 | no `strictTemplates` key | `strictTemplates: false`, from a package | no, decided after the open |
+| 21.2.6 | 21.2.6 | `strictTemplates: true` | `strictTemplates: false` | yes, with the strict check |
+| 21.2.6 | 21.2.6 | `strictTemplates: true` | `strictTemplates: false`, `typeCheckHostBindings: true` | no, decided from the config files |
+| 21.2.6 | 22.3.2 | `strictTemplates: true` | `strictTemplates: false` | yes, with the strict check |
 
-One more test opens a component and then its template, with the setting off and with the setting on. Both runs give the same diagnostics for the two files and the same hover and definition inside the block. Tests with a stand-in for `ngserver` change one point of the list at a time and check which projects get the key.
+One more test runs below a root config that excludes `node_modules`. It opens a component, a component with an inline template, and the external template of the first component, with the setting off and with the setting on. Both runs give the same diagnostics for the first component and its template, and the same hover and definition inside the block of that template. The inline template has an error inside an `@if` block. With the setting off its file shows no diagnostic, and hover and definition return nothing inside the block. With the setting on the file shows the error, and both requests answer.
+
+Tests with a stand-in for `ngserver` change one point of the list at a time and check which projects get the key.
 
 A generated workspace has four applications of 24 components each, two libraries, and 200 other TypeScript files under a root config that checks strictly. A test client opened every template and every component file of an application, with the setting off and with the setting on. For each file it compared the diagnostics. For each template it also compared hover and definition at every identifier of an expression, 432 of them inside a block or an `<ng-template>`. One workspace has `@angular/core` 22.3.3 with language service 22.3.2 and TypeScript 6.0.3. The other has `@angular/core` and the language service at 21.2.27 with TypeScript 5.9.3, and its root config sets `"strictTemplates": true`.
 
 | `@angular/core` | Application | Its templates with the setting on | Files | Diagnostics, off and on | Identifiers | Answers that differ |
 |---|---|---|---|---|---|---|
 | 22.3.3 | turns `strictTemplates` off and includes no template | its own project, told to check strictly | 50 | 43 and 43 | 686 | 0 |
-| 22.3.3 | the same, with one inline template | the root config, as with the setting off | 51 | 44 and 44 | 702 | 0 |
+| 22.3.3 | the same, with one inline template | its own project, told to check strictly | 51 | 44 and 46 | 702 | 4 hovers and 3 definitions |
 | 22.3.3 | turns `strictTemplates` off and includes its templates | its own project, as with the setting off | 50 | 27 and 27 | 686 | 0 |
 | 22.3.3 | sets no `strictTemplates` key | its own project | 50 | 43 and 43 | 686 | 0 |
 | 21.2.27 | turns `strictTemplates` off and includes no template | its own project, told to check strictly | 50 | 51 and 51 | 686 | 0 |
-| 21.2.27 | the same, with one inline template | the root config, as with the setting off | 51 | 52 and 52 | 702 | 0 |
+| 21.2.27 | the same, with one inline template | its own project, told to check strictly | 51 | 52 and 55 | 702 | 4 hovers and 3 definitions |
 | 21.2.27 | turns `strictTemplates` off and includes its templates | its own project, as with the setting off | 50 | 27 and 27 | 686 | 0 |
 | 21.2.27 | sets `"strictTemplates": true` | its own project | 50 | 51 and 51 | 686 | 0 |
+
+In the application with one inline template, every difference is in the component file that holds that template. The other 50 files answered the same on both sides. That file has 16 identifiers in template expressions, 7 of them inside a block. With the setting on, hover began to answer at 4 of them and definition at 3. The file gained two errors under `@angular/core` 22.3.3 and three under 21.2.27.
 
 The same workspace with 450 components in each application and 1,200 other TypeScript files gives the cost. The client opened one template of the first application, changed one line twice, and asked for a completion list twice. Each side ran five times, and the two sides alternated run by run. The table gives the instructions that the `ngserver` process retired, in billions, as the median of the five runs with the range for the open. The last column is the memory footprint of the process when the first diagnostics arrived.
 
@@ -468,7 +483,7 @@ The same workspace with 450 components in each application and 1,200 other TypeS
 | 21.2.27 | off | 6,896 | 86.1 (85.2 to 90.9) | 1.50 | 3.84 | 1,000 MB |
 | 21.2.27 | on | 1,632 | 35.5 (34.6 to 35.9) | 0.62 | 1.52 | 607 MB |
 
-The launcher reads the config files and the TypeScript files of the application to decide. For the application of 450 components, which has 902 TypeScript files, that took 20 ms to 48 ms in three runs.
+To decide, the launcher reads only config files: the configs of the application, the config above its folder, and the configs that they extend.
 
 ### Each part falls back to the behavior without it
 
@@ -512,7 +527,7 @@ With the setting on, `ngserver` did 28% to 32% less work for the open and 31% to
 
 The larger difference appears when a TypeScript file of the same application is open next to the template. With the setting off, tsserver holds two programs. The root program serves the template, and the program of the application serves the TypeScript file. A change of the TypeScript file updates both. In the Angular 22.2.7 workspace the client opened such a file after the template and changed it five times, in two runs for each side. With the setting off the file took 10.9 s and 16.5 s to open, because tsserver loaded the second program. With the setting on it took 1.4 s and 1.5 s. One change of the file cost 12.2 billion instructions with the setting off and 5.1 billion with it on, as the median of 10 changes.
 
-A template that stays on the root config takes the same work with the setting on. The generated workspace of 1,800 components [above](#an-application-below-a-strict-root-config-keeps-the-strict-check) has an application with an inline template, which keeps its templates on the root config. The open of one of them took 88.5 billion instructions with the setting off and 87.3 billion with it on, as the median of five alternating runs. The ranges were 84.2 to 89.5 and 85.4 to 88.4. The memory footprint at the first diagnostics was 1,030 MB with the setting off and 1,129 MB with it on.
+A template that stays on the root config takes the same work with the setting on. The figures come from the generated workspace of 1,800 components [above](#an-application-below-a-strict-root-config-keeps-the-strict-check), under a version of the launcher that kept the templates of one application on the root config. The open of one of them took 88.5 billion instructions with the setting off and 87.3 billion with it on, as the median of five alternating runs. The ranges were 84.2 to 89.5 and 85.4 to 88.4. The memory footprint at the first diagnostics was 1,030 MB with the setting off and 1,129 MB with it on.
 
 ## One language server release serves every project
 
