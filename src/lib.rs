@@ -7,8 +7,19 @@ use zed_extension_api::{
 
 const SERVER_PACKAGE: &str = "@angular/language-server";
 const SERVER_FLAGS_SETTING: &str = "ngserver_arguments";
-const SCOPE_SETTING: &str = "template_project_scope";
-const SCOPE_VARIABLE: &str = "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE";
+// The settings that the launcher reads from its environment: [setting, variable, default].
+const LAUNCHER_SETTINGS: [(&str, &str, bool); 2] = [
+    (
+        "template_project_scope",
+        "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE",
+        false,
+    ),
+    (
+        "template_edit_reuse",
+        "ANGULAR_ZED_TEMPLATE_EDIT_REUSE",
+        true,
+    ),
+];
 const SERVER_VERSION: &str = "22.3.2";
 const LAUNCHER: &str = include_str!("../launcher/launcher.mjs");
 
@@ -36,13 +47,20 @@ fn server_flags(settings: Option<&Value>) -> Result<Vec<String>> {
         .map_err(|_| format!("the {SERVER_FLAGS_SETTING} setting must be a list of strings"))
 }
 
-// The launcher reads the scope setting from its environment, so the setting never reaches ngserver as a flag.
+// A setting never reaches ngserver as a flag. The launcher gets its variable only when it differs from its default.
 fn launcher_env(settings: Option<&Value>) -> Result<Vec<(String, String)>> {
-    match settings.and_then(|settings| settings.get(SCOPE_SETTING)) {
-        None | Some(Value::Bool(false)) => Ok(Vec::new()),
-        Some(Value::Bool(true)) => Ok(vec![(SCOPE_VARIABLE.to_string(), "1".to_string())]),
-        Some(_) => Err(format!("the {SCOPE_SETTING} setting must be true or false")),
+    let mut env = Vec::new();
+    for (setting, variable, default) in LAUNCHER_SETTINGS {
+        match settings.and_then(|settings| settings.get(setting)) {
+            None => {}
+            Some(Value::Bool(value)) if *value == default => {}
+            Some(Value::Bool(value)) => {
+                env.push((variable.to_string(), u8::from(*value).to_string()));
+            }
+            Some(_) => return Err(format!("the {setting} setting must be true or false")),
+        }
     }
+    Ok(env)
 }
 
 fn write_if_changed(path: &Path, content: &str) -> io::Result<()> {
@@ -117,7 +135,7 @@ zed::register_extension!(AngularExtension);
 
 #[cfg(test)]
 mod tests {
-    use super::{LAUNCHER, SCOPE_VARIABLE, is_angular, launcher_env, server_flags};
+    use super::{LAUNCHER, LAUNCHER_SETTINGS, is_angular, launcher_env, server_flags};
     use zed_extension_api::serde_json::json;
 
     #[test]
@@ -144,22 +162,49 @@ mod tests {
         assert!(server_flags(Some(&json!({ "ngserver_arguments": [1] }))).is_err());
     }
 
+    fn variable(name: &str, value: &str) -> (String, String) {
+        (name.to_string(), value.to_string())
+    }
+
     #[test]
-    fn the_scope_setting_reaches_the_launcher_as_a_variable_it_reads() {
+    fn the_scope_setting_reaches_the_launcher_as_a_variable() {
         let settings = json!({ "template_project_scope": true, "ngserver_arguments": ["--logVerbosity", "verbose"] });
         assert_eq!(
             launcher_env(Some(&settings)),
-            Ok(vec![(SCOPE_VARIABLE.to_string(), "1".to_string())])
+            Ok(vec![variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "1")])
         );
         assert_eq!(
             server_flags(Some(&settings)),
             Ok(vec!["--logVerbosity".to_string(), "verbose".to_string()])
         );
-        assert!(LAUNCHER.contains(&format!("\"{SCOPE_VARIABLE}\"")));
     }
 
     #[test]
-    fn the_launcher_gets_no_variable_unless_the_scope_setting_is_true() {
+    fn turning_template_edit_reuse_off_reaches_the_launcher_as_a_variable() {
+        assert_eq!(
+            launcher_env(Some(&json!({ "template_edit_reuse": false }))),
+            Ok(vec![variable("ANGULAR_ZED_TEMPLATE_EDIT_REUSE", "0")])
+        );
+        assert_eq!(
+            launcher_env(Some(
+                &json!({ "template_edit_reuse": false, "template_project_scope": true })
+            )),
+            Ok(vec![
+                variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "1"),
+                variable("ANGULAR_ZED_TEMPLATE_EDIT_REUSE", "0"),
+            ])
+        );
+    }
+
+    #[test]
+    fn the_launcher_reads_every_variable_that_a_setting_can_set() {
+        for (_, variable, _) in LAUNCHER_SETTINGS {
+            assert!(LAUNCHER.contains(&format!("\"{variable}\"")));
+        }
+    }
+
+    #[test]
+    fn the_launcher_gets_no_variable_for_a_setting_at_its_default() {
         assert_eq!(launcher_env(None), Ok(Vec::new()));
         assert_eq!(
             launcher_env(Some(
@@ -168,15 +213,19 @@ mod tests {
             Ok(Vec::new())
         );
         assert_eq!(
-            launcher_env(Some(&json!({ "template_project_scope": false }))),
+            launcher_env(Some(
+                &json!({ "template_project_scope": false, "template_edit_reuse": true })
+            )),
             Ok(Vec::new())
         );
     }
 
     #[test]
-    fn a_scope_setting_that_is_no_boolean_is_an_error() {
+    fn a_launcher_setting_that_is_no_boolean_is_an_error() {
         assert!(launcher_env(Some(&json!({ "template_project_scope": "true" }))).is_err());
         assert!(launcher_env(Some(&json!({ "template_project_scope": 1 }))).is_err());
+        assert!(launcher_env(Some(&json!({ "template_edit_reuse": "false" }))).is_err());
+        assert!(launcher_env(Some(&json!({ "template_edit_reuse": 0 }))).is_err());
     }
 
     fn worktree(files: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
