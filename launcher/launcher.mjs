@@ -525,10 +525,10 @@ function updateResourcesInPlace(factory, program, modified, names) {
 		compiler.delegatingPerfRecorder.target = perfRecorder;
 		return perfRecorder.inPhase(names.phase, () => {
 			// The incremental compiler would analyze again every file that uses a changed resource,
-			// and every file whose analysis failed before. This function leaves a failed analysis to it.
+			// and every file whose analysis failed before. A failed file without a class gives it nothing to analyze.
 			const files = new Set();
 			for (const [file, node] of graph) {
-				if (node.failedAnalysis) return false;
+				if (node.failedAnalysis && traits.fileToClasses.has(file)) files.add(file);
 				for (const resource of modified) if (node.usesResources.has(resource)) files.add(file);
 			}
 			compiler.resourceManager.invalidate();

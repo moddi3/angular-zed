@@ -101,16 +101,26 @@ test("a template that changes what its component tells other classes builds a ne
 	assert.deepEqual(await editor.built("template <slot><p>one</p>", "template <slot><p>two</p>", "template <p>three</p>"), [2, 2, 3]);
 });
 
-test("a compiler that could not load a resource of another file is built again for the next program", options, async (t) => {
-	const editor = await start(t);
+for (const [title, failed, invalidated] of [
+	["a component of another file whose decorator names an import that resolves to nothing", "import", ["Card", "List"]],
+	["a class without a decorator that extends a class from such an import", "base", ["Card"]],
+]) {
+	test(`with ${title}, an edit of a template keeps the compiler, which drops the type check of each class that a new compiler would analyze again`, options, async (t) => {
+		const editor = await start(t, { setup: { failed } });
 
-	assert.deepEqual(await editor.built("template <p>one</p>", "failure"), [1, 2]);
-});
+		const steps = await editor.after("template <p>one</p>", "template <p>two</p>");
+
+		assert.deepEqual(steps.map((step) => step.built), [1, 1]);
+		assert.equal(steps[1].bound, "<p>two</p>");
+		assert.deepEqual(steps[1].invalidated, invalidated);
+	});
+}
 
 for (const [title, setup] of [
 	["a project that does not compile in full mode", { mode: "partial" }],
 	["a component with deferred imports", { deferred: true }],
 	["a file that holds a class which is not resolved", { hidden: true }],
+	["a component of another file whose template does not exist", { failed: "template" }],
 	["a TypeScript whose programs do not tell how they include their files", { reasons: false }],
 ]) {
 	test(`${title} gets a new compiler for each edit of a template`, options, async (t) => {

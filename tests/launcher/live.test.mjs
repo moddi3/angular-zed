@@ -387,8 +387,10 @@ for (const [mode, env] of [
 
 // Opens the template of one application, adds a line to it, and asks about that line.
 // Returns the answer and the phases that the language service logged for its requests after the edit.
-async function editTemplate(t, dependencies, { reuse = true, scope = true } = {}) {
+// `files` are more files of the workspace, by path.
+async function editTemplate(t, dependencies, { reuse = true, scope = true, files = {} } = {}) {
 	const workspace = buildMonorepo(dependencies, { root: { strictTemplates: true }, app: {} });
+	for (const [path, text] of Object.entries(files)) writeFileSync(join(workspace, path), text);
 	const log = join(workspace, "tsserver.log");
 	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "verbose"], { cwd: workspace, env: settings({ reuse, scope }) });
 	t.after(() => {
@@ -412,6 +414,16 @@ async function editTemplate(t, dependencies, { reuse = true, scope = true } = {}
 	return { hover: JSON.stringify(hover.contents), version, phases: requests.flatMap(([, perf]) => Object.keys(JSON.parse(perf).phases)) };
 }
 
+// The compiler marks the analysis of a file as failed for an import that resolves to nothing, and reports nothing.
+const brokenImport = {
+	"apps/admin/src/broken.module.ts":
+		'import { NgModule } from "@angular/core";\nimport { MissingService } from "./missing.service";\n\n@NgModule({ providers: [MissingService] })\nexport class BrokenModule {}\n',
+};
+// It marks the file of a component whose template does not exist as well, and reports that template.
+const missingTemplate = {
+	"apps/admin/src/late.ts": 'import { Component } from "@angular/core";\n\n@Component({ selector: "x-late", templateUrl: "./late.html" })\nexport class Late {}\n',
+};
+
 // The language service logs the phase `Analysis` when the Angular compiler analyzes the program,
 // and `ResourceUpdate` when the compiler reads a changed template again and keeps its analysis.
 for (const [languageService, dependencies] of [
@@ -429,6 +441,25 @@ for (const [languageService, dependencies] of [
 			assert.ok(!phases.includes("Analysis"));
 		});
 	}
+
+	// With template_project_scope on, the program of the edited template leaves out the other application.
+	test(`under language service ${languageService} with template_project_scope off, an edit of a template is checked without a new analysis while another application imports a class from a file that does not exist`, { timeout: 120_000 }, async (t) => {
+		const { hover, version, phases } = await editTemplate(t, dependencies(), { scope: false, files: brokenImport });
+
+		assert.equal(version, languageService);
+		assert.match(hover, /Card\.label: string/);
+		assert.ok(phases.includes("ResourceUpdate"));
+		assert.ok(!phases.includes("Analysis"));
+	});
+
+	test(`under language service ${languageService} with template_project_scope off, an edit of a template makes the compiler analyze the program again while a component of another application names a template that does not exist`, { timeout: 120_000 }, async (t) => {
+		const { hover, version, phases } = await editTemplate(t, dependencies(), { scope: false, files: missingTemplate });
+
+		assert.equal(version, languageService);
+		assert.match(hover, /Card\.label: string/);
+		assert.ok(phases.includes("Analysis"));
+		assert.ok(!phases.includes("ResourceUpdate"));
+	});
 
 	test(`under language service ${languageService} with template_edit_reuse off, an edit of a template makes the compiler analyze the program again`, { timeout: 120_000 }, async (t) => {
 		const { hover, version, phases } = await editTemplate(t, dependencies(), { reuse: false });
