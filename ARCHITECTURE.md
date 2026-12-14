@@ -244,14 +244,14 @@ Node loads every other file, and every other bundle, as it does without the wrap
 |---|---|---|
 | 15.0.0 and 15.2.10 | yes | no |
 | 16.2.12 | yes | no |
-| 17.3.12 | yes | yes |
+| 17.0.0 and 17.3.12 | yes | yes |
 | 18.2.14 | yes | yes |
 | 19.2.25 | yes | yes |
 | 20.3.36 | yes | yes |
 | 21.2.6 and 21.2.27 | yes | yes |
 | 22.0.0, 22.2.7, 22.3.2, and 22.3.3 | yes | yes |
 
-Releases 15 and 16 hold the names, but their answers were not compared, as the next section tells. Releases 22.0.0 and 22.3.3 were checked for the names only.
+Releases 15 and 16 hold the names, but their answers were not compared, as the next section tells. Release 17.0.0 gave the same answers in 7 scenarios with the setting off and on. Release 22.0.0 was checked for the names only.
 
 `ngserver` loads the language service of the project when it is release 15.0 or later, and release 22.3.2 from the work dir otherwise. The wrapper finds the bundle by the end of its path, so it covers both.
 

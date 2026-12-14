@@ -461,7 +461,7 @@ const LANGUAGE_SERVICE_BUNDLE = join("@angular", "language-service", "bundles", 
 const AFTER_PERF_PHASE = ".ResourceUpdate, () => {";
 const AFTER_TRAIT_STATE = ".Resolved || trait.handler.updateResources === undefined) {";
 // Every other name of the language service that `updateResourcesInPlace` reads or writes, as the bundle spells it.
-// Releases 17.3.12 to 22.3.3 hold each of them.
+// Each release from 17.0.0 to 22.3.3 that ARCHITECTURE.md lists holds them.
 const BUNDLE_NAMES = [
 	"const ticket = resourceChangeTicket(this.compiler, modifiedResourceFiles);",
 	"this.livePerfRecorder = perfRecorder;",
