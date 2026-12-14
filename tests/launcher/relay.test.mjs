@@ -132,6 +132,14 @@ class Editor {
 		return this.client.notification("fake/computing", (params) => params.id === id, 5_000);
 	}
 
+	// Resolves once the relay has passed on every message sent so far. It needs a completion request that waits
+	// in the relay at the cursor. The relay answers the cancellation of such a request itself, in the order of its input.
+	async relayed() {
+		const { id, answer } = this.complete();
+		this.cancel(id);
+		assert.deepEqual((await answer).error, cancelled);
+	}
+
 	seen() {
 		return this.result("fake/seen");
 	}
@@ -252,6 +260,7 @@ test("a request the server cancels before computing it gets a well-formed error,
 	await editor.computing(hover.id);
 	const first = editor.keystroke("i");
 	const second = editor.keystroke("s");
+	await editor.relayed();
 	editor.unblock();
 
 	assert.deepEqual((await first.completion.answer).error, cancelled);
