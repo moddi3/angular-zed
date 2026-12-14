@@ -14,7 +14,8 @@ const fixtures = join(import.meta.dirname, "fixtures");
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "angular-zed-scope-")));
 const workDir = join(scratch, "work");
 cpSync(join(fixtures, "work"), workDir, { recursive: true });
-after(() => rmSync(scratch, { recursive: true, force: true }));
+// The launcher dies by SIGKILL, so its ngserver can still write its compile cache here while the copy is removed.
+after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 10 }));
 const options = { timeout: 20_000 };
 let projects = 0;
 
