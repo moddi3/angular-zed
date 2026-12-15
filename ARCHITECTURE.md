@@ -178,7 +178,7 @@ The function works in two parts. The first part changes nothing that an incremen
 
 1. It checks the compiler. The compiler has analyzed the program, and its `compilationMode` is `full` or not set.
 2. It checks the new program against the program of the compiler. Both have the same compiler options object and the same number of files. Each file is the same object in both, or it is a resource file with the same name. A resource file is a template or a stylesheet, as `LanguageServiceAdapter.isResource` decides. Both programs return the same object from `getFileIncludeReasons`, which the next section explains.
-3. It finds the files that an incremental compiler would analyze again. The dependency graph of the compiler names the resources that each file uses, and the function takes the files that use a changed resource. That is the rule of the incremental compiler ([`dependency_tracking.ts` L111-L145](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/dependency_tracking.ts#L111-L145)). The rule also names every file whose analysis failed before, so the function stops when the graph holds one.
+3. It finds the files that an incremental compiler would analyze again. The dependency graph of the compiler names the resources that each file uses, and the function takes the files that use a changed resource. That is the rule of the incremental compiler ([`dependency_tracking.ts` L111-L145](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/dependency_tracking.ts#L111-L145)). The rule also names every file whose analysis failed before, so the function takes those files too. It leaves out a failed file for which the compiler holds no class.
 4. It checks every class of those files. Each class must be resolved, and neither its analysis nor its resolve may have reported a diagnostic.
 5. It analyzes and resolves each component of those files again. It calls `analyze` and `resolve` of the component handler, the two functions that an incremental compiler calls, on a new symbol. It stops when either reports a diagnostic or returns no data.
 6. It compares what the component tells other classes. `register` of the handler passes that to the registries of the compilation. The function records every call that `register` makes for the old analysis and for the new one, and it stops when the two records differ.
@@ -193,7 +193,7 @@ An incremental compiler differs from the compiler before it in the steps of this
 | What an incremental compiler does | What the fast path does | Why the state is the same |
 |---|---|---|
 | Uses the new program for every TypeScript question. | Keeps the handlers of the compiler, which ask the type checker of an earlier program. | The two programs have the same options and the same TypeScript files as objects, and TypeScript resolved every import the same way (step 2). |
-| Analyzes again every file that uses a changed resource. | Analyzes again every component of those files, with the same `analyze`. | Only the component handler reads resources. The analysis of any other class depends on TypeScript files alone, and they did not change. |
+| Analyzes again every file that uses a changed resource, and every file whose analysis failed before. | Analyzes again every component of those files, with the same `analyze`. | Only the component handler reads resources. The analysis of any other class depends on TypeScript files alone, and they did not change. [A failed analysis](#a-file-whose-analysis-failed-is-analyzed-again) gives the same result for the same TypeScript files. |
 | Takes the analysis of every other file from the compiler before it ([`compilation.ts` L229-L264](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/transform/src/compilation.ts#L229-L264)). | Keeps it. | It is the same object. |
 | Registers every analysis with new registries. | Keeps the registries. | Step 6 compares everything that `register` passes for a changed component ([`handler.ts` L1068-L1109](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/handler.ts#L1068-L1109)). That holds the slots of `<ng-content>`, `preserveWhitespaces`, the poisoned flag, and the template and the stylesheets that the decorator names. |
 | Resolves every class of the program. | Resolves the components of those files, with the same `resolve`. | The resolve of a class reads its own analysis and the registries. For any other class both are unchanged. The two exceptions follow the table. |
@@ -213,6 +213,29 @@ The argument rests on these assumptions:
 - A type checker of TypeScript answers the same for a file that did not change, in a program with the same options and the same answer to every import. The text of a template or a stylesheet declares nothing that TypeScript code uses, although TypeScript parses it as a root file.
 - TypeScript hands the object of `getFileIncludeReasons` from one program to the next exactly when it reuses the whole structure of the program. Releases 5.0 to 6.0 do so in `tryReuseStructureFromOldProgram` ([`program.ts` L2585-L2600](https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/program.ts#L2585-L2600), [`programDiagnostics.ts` L124-L126](https://github.com/microsoft/TypeScript/blob/c63de15a992d37f0d6cec03ac7631872838602cb/src/compiler/programDiagnostics.ts#L124-L126)). A program without the function never takes the fast path.
 
+### A file whose analysis failed is analyzed again
+
+The compiler marks the analysis of a file as failed when it cannot tell what the file depends on. An incremental compiler analyzes such a file again for every new program ([`dependency_tracking.ts` L111-L145](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/dependency_tracking.ts#L111-L145)). `recordDependencyAnalysisFailure` sets the mark. Each release from 17.0.0 to 22.3.3 that [the table of releases](#a-release-must-hold-every-name-that-the-fast-path-uses) lists calls it in the same four places:
+
+| Caller | What failed | What the compiler reports |
+|---|---|---|
+| The partial evaluator ([`interpreter.ts` L234-L250](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/partial_evaluator/src/interpreter.ts#L234-L250)) | An expression names an imported identifier that has no declaration. | Nothing. TypeScript reports the import. |
+| `parseTemplateDeclaration` and `preloadAndParseTemplate` ([`resources.ts` L399-L421](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts#L399-L421), [L499-L511](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/resources.ts#L499-L511)) | The `templateUrl` of a component names no file. | The template that it did not find, as a diagnostic of the component. |
+| `ComponentDecoratorHandler.analyze` ([`handler.ts` L842-L882](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/component/src/handler.ts#L842-L882)) | The compiler cannot resolve or load a stylesheet of a component. | The stylesheet that it did not find, as a diagnostic of the component. |
+
+The fast path handles a failed file as it handles a file that uses a changed template. Steps 4 to 7 apply to every class of the file, and the function drops the type-check data of those classes. An incremental compiler does not take over that data for a file that it analyzes again ([`incremental.ts` L339-L374](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/incremental/src/incremental.ts#L339-L374)).
+
+Step 4 stops for the last two callers, because a class of the file has a diagnostic. A file that appears later on disk can end such a failure, and no program changes when it appears. The incremental compiler looks for the file again.
+
+The first caller leaves no diagnostic, and the fast path goes on:
+
+- The evaluator finds the declaration of an identifier with the type checker of TypeScript. The program has the same files and the same answer to every import (step 2), so the identifier still has no declaration. The classes of the file other than components get the analysis that they have.
+- A component reads its template and its stylesheets from disk again in an incremental compiler. Step 5 does the same, with the same `analyze`.
+
+The evaluator marks the file of the expression that it started from. That expression is part of a decorator, or it is the `extends` clause of a class. The compiler follows the base classes of a class that has no constructor ([`diagnostics.ts` L405-L455](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/annotations/common/src/diagnostics.ts#L405-L455)), so it can mark a file that holds a base class and no Angular class. An incremental compiler finds no class with a decorator in that file, as before ([`compilation.ts` L153-L188](https://github.com/angular/angular/blob/a16abcc45717019eeac3dbac099ed79a5fc5847d/packages/compiler-cli/src/ngtsc/transform/src/compilation.ts#L153-L188)). The fast path has nothing to do for such a file. Only the evaluator marks a file without a class, because the other callers mark the file of a component.
+
+The mark stays in the dependency graph of the kept compiler. A program with other TypeScript files builds an incremental compiler, which reads the mark and analyzes the file again. So the compiler sees an import that resolves again.
+
 ### When the fast path stops
 
 `getOrCreate` builds an incremental compiler, as it does without the change, in these cases:
@@ -220,13 +243,15 @@ The argument rests on these assumptions:
 - A file other than a template or a stylesheet changed, the config changed, or a file was added or deleted.
 - TypeScript did not reuse the structure of the program. That happens when the project gets a new file, as it does for each template that the compiler reads for the first time.
 - The file of the component holds a class with an Angular diagnostic, or the edit gives the component one. Examples are a named `@defer` block without `deferredImports` and `animate.enter` in a component with `animations`.
+- A file whose analysis failed holds a class with an Angular diagnostic. Every component whose template or stylesheet the compiler could not find is such a class, in any file of the program.
 - The edit changes the slots of `<ng-content>`.
 - A component of the file has `deferredImports`.
 - The project compiles with `compilationMode` set to `partial` or `experimental-local`.
-- The compiler could not load a template or a stylesheet of any component.
 - The function throws, or a part of the compiler that it reads is missing.
 
 A template with a syntax error or a type error takes the fast path. The template type checker reports those errors, and they are not diagnostics of the analysis.
+
+An import that resolves to nothing does not stop the fast path, in the file of the component or in any other file. Before this rule a single such import turned the fast path off for the whole program.
 
 ### A release must hold every name that the fast path uses
 
@@ -237,6 +262,7 @@ The wrapper changes a bundle only when all of these hold:
 - The bundle holds each of 18 other texts, one for each name of the compiler that the function reads or writes. An example is `this.compilation.templateTypeChecker.invalidateClass(clazz);`.
 - The bundle names its `PerfPhase` and its `TraitState` in the two lines where the wrapper reads those names.
 - A bundle that reports the diagnostic for deferred imports also holds `analysis.rawDeferredImports`, the name by which step 7 finds such a component.
+- The bundle holds `recordDependencyAnalysisFailure(` at most 5 times. Each release in the table holds it exactly 5 times: the method and the four callers that [the section on a failed analysis](#a-file-whose-analysis-failed-is-analyzed-again) lists. A sixth would be a caller that nobody checked.
 
 Node loads every other file, and every other bundle, as it does without the wrapper. The table lists the releases that were checked. It has the latest patch release of each major release:
 
@@ -288,6 +314,12 @@ The other scenarios aim at the state that a kept compiler could get wrong:
 18. Bind an input of a component that an NgModule declares in another file, and rename that input.
 19. Edit the template of a component that shares its file with its NgModule and extends a class behind a path mapping. Then take `FormsModule` out of the NgModule and put it back.
 
+Three scenarios aim at [a file whose analysis failed](#a-file-whose-analysis-failed-is-analyzed-again):
+
+20. Use a component that extends a class from a file that does not exist, and bind an input of that class. Edit the template, create the file on disk, and edit the template again. Then break the import in the editor.
+21. Use a component whose `templateUrl` names a file that does not exist. Edit the template, create the file on disk with a content slot, and edit the template again.
+22. Give the component of the template a provider from a file that does not exist. Run scenario 1, then take the import away.
+
 The records were equal in every scenario of every project. The log of `ngserver` names the phase `Analysis` for each request in which the compiler analyzed the program, and `ResourceUpdate` for each request that took the fast path. The table counts both over all scenarios of a project.
 
 | Project | Language service | `template_project_scope` | Scenarios | Steps compared | Analyses with the setting off | Analyses with the setting on | Requests on the fast path |
@@ -306,6 +338,28 @@ The records were equal in every scenario of every project. The log of `ngserver`
 
 The rows hold 128 runs of a scenario and 969 steps. Scenario 8 counts as two runs for its two orders, and scenario 5 as two runs for the reason below.
 
+The comparison ran a second time with three more files in each project. The compiler marks the analysis of two of them as failed and reports no diagnostic:
+
+- An NgModule that provides a class from a file that does not exist.
+- A class without a decorator that extends a class from a file that does not exist. The compiler holds no class for its file.
+- A directive that extends the class of the second file. The compiler marks the second file when it resolves this directive.
+
+In the generated workspace the files were in the application that the client did not open. With `template_project_scope` on they were in the application of the template, because that setting loads no project of the other application. This run also had scenarios 20 to 22.
+
+| Project | Language service | `template_project_scope` | Scenarios | Steps compared | Analyses with the setting off | Analyses with the setting on | Requests on the fast path |
+|---|---|---|---|---|---|---|---|
+| `ng new` 22 | 22.3.2 from the work dir | off | 1 to 18, 20 to 22 | 167 | 191 | 105 | 109 |
+| `ng new` 22 | 22.2.7 from the project | off | 1, 2, 4, 7 to 12, 20 to 22 | 110 | 127 | 67 | 60 |
+| `ng new` 21 | 21.2.27 from the project | off | 1 to 18, 20 to 22 | 167 | 191 | 102 | 112 |
+| Generated workspace, Angular 22 | 22.3.2 from the work dir | off | 1 to 14, 20 to 22 | 149 | 256 | 183 | 93 |
+| Generated workspace, Angular 22 | 22.3.2 from the work dir | on | 1 to 8, 10, 12, 20 to 22 | 123 | 139 | 72 | 88 |
+| `ng new` 20 | 20.3.36 from the project | off | 1 to 3, 5 to 7, 9 to 12, 14, 17, 20 to 22 | 127 | 128 | 53 | 95 |
+| `ng new` 17 | 17.3.12 from the project | off | 1 to 3, 5 to 7, 10, 12, 14, 17, 20 to 22 | 111 | 112 | 43 | 79 |
+
+The records were equal in every scenario. These rows hold 123 runs of a scenario and 954 steps. In each project, the scenarios of the first comparison took the fast path as often as they did there. The launcher before this rule stopped for every failed analysis. In scenario 1 it took the fast path for no edit, in the first project and in the generated workspace.
+
+In scenario 21 the fast path takes no request while the template file does not exist. The file appears, and the next edit of the template builds a compiler that reads it, with the setting on and off. Release 17.3.12 does not check the template of a component that imports a component without a template file. It checks that template after the file exists, with the setting on and off.
+
 The generated workspace is the one that the next section describes. The second workspace is a copy of it for Angular 21 with one config at its root, which covers every file, and it ran scenarios 1, 2, 4, 10, 12, and 19. In scenario 1 the compiler analyzed the program 10 or 11 times with the setting off and 2 times with it on, in every project of Angular 21 and 22. The 2 that remain happen while the server starts and when the template opens.
 
 The projects of Angular 17 and 20 left out scenario 4. When tsserver reloads a config, `ngserver` 22.3.2 calls `ensureProjectAnalyzed`. Releases before 21 of the language service do not have that method, so `ngserver` exits, with the setting on and with it off. Releases 18.2.14 and 19.2.25 had no project of their own, so they ran inside the projects of Angular 17 and 20.
@@ -316,7 +370,7 @@ Deleting a component can make the Angular plugin throw in `getExternalFiles`, wi
 
 Two notes on the scenarios themselves, which hold with the setting on and off. In scenario 13, `ngserver` did not report the unused import in the first step. In the second order of scenario 8, `ngserver` reported the name only after an edit of another TypeScript file.
 
-Tests run on a real `ngserver`. With language service 22.3.2 and 21.2.6 they edit a template and read the phases from the log. With the setting on, the requests after the edit name `ResourceUpdate` and not `Analysis`. With the setting off, they name `Analysis`. Two more tests run scenario 8 with the setting on and off and compare every answer.
+Tests run on a real `ngserver`. With language service 22.3.2 and 21.2.6 they edit a template and read the phases from the log. With the setting on, the requests after the edit name `ResourceUpdate` and not `Analysis`. With the setting off, they name `Analysis`. Two tests for each release turn `template_project_scope` off and put a file with a failed analysis into another application. An NgModule that provides a class from a file that does not exist leaves `ResourceUpdate` in the log. A component whose template does not exist leaves `Analysis`. Two more tests run scenario 8 with the setting on and off and compare every answer.
 
 Not covered: the tests of Angular for its language service, Linux and Windows, and a run inside Zed.
 
@@ -347,6 +401,23 @@ The times are less sure than the instruction counts. The machine was an Apple M1
 Most of the time that remains goes to TypeScript. Scenario 1 of the comparison ran 3 more times on this workspace, and the verbose log of `ngserver` names the phases of each request. Each number here is the median of the 3 runs, on the same busy machine. With the setting off, a request after an edit spent 208 ms inside the language service, of which `Resolve`, `Analysis`, and `Reconciliation` took 95 ms. With the setting on it spent 132 ms there, and the fast path took 2 ms of that. TypeScript took 58 ms to update the type-check program, and the completion took 60 ms. Before either, TypeScript took about 55 ms to create the program for the changed template.
 
 The change costs memory. `ngserver` used 31 MB more at the median of the first diagnostics, and the ranges of the two sides overlap.
+
+### A failed analysis no longer turns the saving off
+
+The same workspace got the three files of [the second comparison](#every-answer-was-compared-with-the-answer-without-the-change), whose analysis fails without a diagnostic. They went into the application that the test client did not open, and `template_project_scope` was off, as above. The two probes ran 8 times for each of three sides, in rotating order: the setting off, the setting on in the launcher that stopped for every failed analysis, and the setting on in the launcher that analyzes such a file again.
+
+Each number is the median of the 8 runs, with their range, in billions of instructions.
+
+| Measure | Setting off | Setting on, stops for a failed analysis | Setting on, analyzes the file again |
+|---|---|---|---|
+| Edit and completion list | 3.18 (3.14 to 3.25) | 3.24 (3.17 to 3.37) | 2.25 (2.13 to 2.33) |
+| Edit until its diagnostics | 2.19 (2.13 to 2.49) | 2.25 (2.12 to 2.52) | 1.11 (0.98 to 1.22) |
+| Typed word | 4.37 (4.19 to 4.46) | 4.38 (4.26 to 4.49) | 2.75 (2.68 to 2.95) |
+| Open until the first diagnostics | 56.57 (55.15 to 57.59) | 57.26 (56.05 to 58.45) | 57.29 (56.35 to 57.78) |
+
+The launcher that stopped for a failed analysis took the fast path for no edit in this workspace, and `ngserver` did the work of the setting off. The launcher that analyzes the file again did 31% less work for an edit followed by a completion list, 51% less for an edit until its diagnostics, and 37% less for a typed word. The ranges of the two launchers do not overlap in any of the three. Every run got the same 8 completion items, and no request failed.
+
+The table has no times. Another job kept the machine busier than during the run above, with a load average between 7 and 73, and the times of the three sides overlap.
 
 ## A setting serves a template from the project of its component
 
