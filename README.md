@@ -127,12 +127,26 @@ The setting is off by default. With it on, a template gets a smaller program and
 The setting does nothing for a template in these cases:
 
 - No `.ts` file has the name of the template, as with `index.html`.
-- The project of the component does not type-check template bodies. With that project the template would lose hover, go-to-definition, and diagnostics inside `@if`, `@for`, and `<ng-template>`, so the template stays on the root config.
+- The project of the component does not type-check template bodies. With that project the template would lose hover, go-to-definition, and diagnostics inside `@if`, `@for`, and `<ng-template>`, so the template stays on the root config. One kind of application is an exception, described below.
 - `ngserver_arguments` contains `--tsdk`.
 
-Angular 22 type-checks template bodies unless a config sets `"strictTemplates": false`, and `fullTemplateTypeCheck` no longer turns the check on. An Angular 22 application that sets `"strictTemplates": false` therefore keeps its templates on the root config. Angular 21 and earlier check template bodies when `strictTemplates` or `fullTemplateTypeCheck` is true. A project that does not install `@angular/language-service` gets the language service of Angular 22, which applies the Angular 22 rule and treats a missing `strictTemplates` key as `false` when the project's `@angular/core` is older than 22.
+Angular 22 type-checks template bodies unless a config sets `"strictTemplates": false`, and `fullTemplateTypeCheck` no longer turns the check on. Angular 21 and earlier check template bodies when `strictTemplates` or `fullTemplateTypeCheck` is true. A project that does not install `@angular/language-service` gets the language service of Angular 22, which applies the Angular 22 rule and treats a missing `strictTemplates` key as `false` when the project's `@angular/core` is older than 22.
 
-To scope such an application too, add `--forceStrictTemplates` to `ngserver_arguments`. The flag turns `strictTemplates` on for every project that the server loads. Your templates then show strict errors in Zed that your build does not report.
+An application that turns the check off can sit below a root config that checks strictly. Zed then already shows the strict check in the external templates of that application, because the root config serves them. The launcher keeps that check and still serves the templates from the application. It tells the language server to check the projects of that one application strictly. Your files and your build stay as they are. The launcher does so only when your config files show all of these:
+
+- The root config checks strictly. In Angular 22 the root config must not set `"strictTemplates": false`. In Angular 21 and earlier it must set `"strictTemplates": true`.
+- The root config has no `files` and no `include`. Its `exclude` can name paths, as in `"exclude": ["dist", "node_modules"]`. No entry may contain `*` or `?`. No entry may name the folder of the application, a folder above that folder, or a path inside it. Without an `exclude`, the `outDir` and `declarationDir` of the root config count as its entries.
+- No config of the application includes a template. A config with `"files": []` or `"include": ["src/**/*.ts"]` includes none.
+- The application does not set `typeCheckHostBindings`. The strict check would report new errors in the host bindings of its TypeScript files.
+- The project uses TypeScript 5.6 or later.
+
+The strict check then also covers the inline templates of that application. An inline template gets the check that the root config already gives the external templates. It can show errors that it did not show before. Hover and go-to-definition start to answer inside its `@if`, `@for`, and `<ng-template>`.
+
+In one large Angular 22 workspace, the 111 component files of such an application had no diagnostics with the setting off and none with it on. Hover inside the blocks of their inline templates returned nothing at 57 places with the setting off and at 2 places with it on. The 89 external templates had 216 diagnostics on both sides.
+
+In the TypeScript files of such an application, rename then works through the Angular language server, and find-references also lists the uses inside `@if`, `@for`, and `<ng-template>`. The external templates of the application already have both.
+
+In every other case an application that turns the check off keeps its templates on the root config. To scope such an application too, add `--forceStrictTemplates` to `ngserver_arguments`. The flag turns `strictTemplates` on for every project that the server loads. Your templates then show strict errors in Zed that your build does not report.
 
 The setting has a cost. Templates of two applications load one program for each application.
 
@@ -140,7 +154,7 @@ A template that stays on the root config loads the same projects as with the set
 
 Sometimes the files do not settle the answer. One example is a config that extends a package, as in `"extends": "@acme/tsconfig/base.json"`. Another is an application on Angular 21 or earlier that sets no `strictTemplates` and gets the language service of Angular 22. When such an application stays on the root config, its first template loads the application's project once, before the root program. [ARCHITECTURE.md](ARCHITECTURE.md#a-template-that-loses-the-scope-loads-no-extra-project) lists every case.
 
-After you change `strictTemplates` or `fullTemplateTypeCheck` in a config, restart the language server. [ARCHITECTURE.md](ARCHITECTURE.md#a-setting-serves-a-template-from-the-project-of-its-component) describes how the scope works.
+After you change `strictTemplates` or `fullTemplateTypeCheck` in a config, or the `files`, `include`, or `exclude` of the root config, restart the language server. [ARCHITECTURE.md](ARCHITECTURE.md#a-setting-serves-a-template-from-the-project-of-its-component) describes how the scope works.
 
 ## Status
 
