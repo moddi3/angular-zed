@@ -82,9 +82,9 @@ Do not put the flags in `binary.arguments`. Zed replaces the whole command line 
 
 `ngserver` builds a new Angular compiler after every edit of an external template, and the new compiler resolves every class of the TypeScript program again. The extension lets `ngserver` keep its compiler. After an edit, the compiler analyzes and resolves only the components that use the changed template.
 
-The extension keeps the compiler only when the edit cannot change what the compiler knows about any other class. In every other case `ngserver` builds a new compiler, as it does without the extension. That happens, for example, while the component of the template has an Angular error, and when the edit changes the `<ng-content>` slots of the component.
+The extension keeps the compiler only when the edit cannot change what the compiler knows about any other class. In every other case `ngserver` builds a new compiler, as it does without the extension. That happens, for example, while the component of the template has an Angular error, and when the edit changes the `<ng-content>` slots of the component. It also happens while any component of the program names a template or a stylesheet that does not exist. An import that resolves to nothing does not turn the change off.
 
-A test client ran 969 steps of editing in 6 projects with the change on and off, under 8 releases of the language service from 17.3 to 22.3. After each step, the diagnostics and the answers to hover, definition, completion, reference, rename, and code action requests were the same.
+A test client ran 969 steps of editing in 6 projects with the change on and off, under 8 releases of the language service from 17.3 to 22.3. After each step, the diagnostics and the answers to hover, definition, completion, reference, rename, and code action requests were the same. They were the same again in 954 more steps, in 5 of the projects, while each project held files with an import that resolves to nothing.
 
 In a generated workspace whose TypeScript program holds 5,807 files, `ngserver` did 33% less work for an edit followed by a completion list and 39% less while a word was typed. On a busy machine that request took 207 ms with the change and 311 ms without it. The server used 31 MB more memory.
 
