@@ -142,7 +142,7 @@ const MARKUP_KINDS = new Set(["attribute", "html attribute", "component", "direc
 const SERVER_BACKLOG = 16 * 1024 * 1024;
 // How often the relay checks a component that it holds open for a change on disk.
 const HELD_COMPONENT_POLL_MS = 1000;
-// The extension sets this to "1" when the `template_project_scope` setting is on.
+// The extension sets this to "0" when the `template_project_scope` setting is off.
 const SCOPE_SETTING = "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE";
 // The extension sets this to "0" when the `template_edit_reuse` setting is off.
 const REUSE_SETTING = "ANGULAR_ZED_TEMPLATE_EDIT_REUSE";
@@ -979,7 +979,7 @@ function main([projectRoot, workDir, ...extraArgs]) {
 	const { typescript, languageService, angularCore } = outcome.plan;
 	const versions = { languageService: languageService.version, typescript: typescript.version, core: angularCore.version };
 	// `--tsdk` makes ngserver load a TypeScript that the plan does not know.
-	if (env[SCOPE_SETTING] === "1" && !extraArgs.includes("--tsdk")) {
+	if (env[SCOPE_SETTING] !== "0" && !extraArgs.includes("--tsdk")) {
 		const location = resolve(typescript.from === "project" ? projectRoot : workDir);
 		const tsserverlibrary = require.resolve("typescript/lib/tsserverlibrary", { paths: [location] });
 		preload.scope = { tsserverlibrary, ...versions };

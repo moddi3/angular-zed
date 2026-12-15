@@ -51,6 +51,15 @@ function linkWithoutLanguageService() {
 	for (const name of readdirSync(join(from, "@angular"))) if (name !== "language-service") symlinkSync(join(from, "@angular", name), join(to, "@angular", name));
 }
 
+// The environment of a launcher under the `template_project_scope` and `template_edit_reuse` settings.
+function settings({ scope = true, reuse = true } = {}) {
+	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ...env } = process.env;
+	if (!scope) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "0";
+	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
+	return env;
+}
+const scopeOff = settings({ scope: false });
+
 before(() => {
 	buildOnce(live, buildLiveProject);
 	buildOnce(angular21, buildAngular21);
@@ -62,7 +71,7 @@ test("ngserver's list for a word answers the characters typed while it was compu
 	const document = { uri: uri(template) };
 	const text = `${readFileSync(template, "utf8")}<p>{{  }}</p>\n`;
 	const line = text.split("\n").length - 2;
-	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project });
+	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project, env: settings() });
 	t.after(() => client.kill());
 
 	await client.initialize(project);
@@ -96,16 +105,18 @@ test("ngserver's list for a word answers the characters typed while it was compu
 	assert.equal((await client.shutdown()).code, 0);
 });
 
-test("ngserver answers on a template opened before its component", { timeout: 120_000 }, async (t) => {
+// What ngserver answers on a template of the `ng new` project that is opened before its component:
+// the diagnostics of the template, and a definition and a hover in it.
+async function answersOfNamedCard(t, env) {
 	const template = join(project, "src/app/bench/named-card.html");
 	const component = join(project, "src/app/bench/named-card.ts");
 	const text = readFileSync(template, "utf8");
-	const client = new Client(process.execPath, [launcher, project, workDir, "--logToConsole"], { cwd: project });
+	const client = new Client(process.execPath, [launcher, project, workDir, "--logToConsole"], { cwd: project, env });
 	t.after(() => client.kill());
 
 	await client.initialize(project);
 	client.open(template, "html");
-	await client.notification(
+	const { diagnostics } = await client.notification(
 		"textDocument/publishDiagnostics",
 		(params) => params.uri === uri(template) && params.diagnostics.some((d) => d.message.includes("'missingField'")),
 		60_000,
@@ -130,9 +141,13 @@ test("ngserver answers on a template opened before its component", { timeout: 12
 	assert.ok(logs.some((m) => m.startsWith(`Using @angular/language-service v${plan.languageService.version} from ${languageServiceRoot}/`)));
 
 	assert.equal((await client.shutdown()).code, 0);
+	return { diagnostics, definition, hover };
+}
+
+test("ngserver answers on a template opened before its component, and the same with template_project_scope off", { timeout: 120_000 }, async (t) => {
+	assert.deepEqual(await answersOfNamedCard(t, settings()), await answersOfNamedCard(t, scopeOff));
 });
 
-const scopeSetting = { ...process.env, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: "1" };
 const cardTemplate = '<x-badge [count]="label" />\n@if (label) {\n\t<b>{{ label }}</b>\n}\n';
 // A component with an inline template. The block of the template holds an error, which only a check of template bodies reports.
 const badgeSource =
@@ -166,7 +181,7 @@ function buildMonorepo(dependencies, { root, app, fromPackage = false, exclude }
 }
 
 // An editor on such a monorepo. `loaded` lists the configs whose projects tsserver has created, in order.
-function openMonorepo(t, dependencies, options, { args = [], env = scopeSetting } = {}) {
+function openMonorepo(t, dependencies, options, { args = [], env = settings() } = {}) {
 	const workspace = buildMonorepo(dependencies, options);
 	const log = join(workspace, "tsserver.log");
 	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "normal", ...args], { cwd: workspace, env });
@@ -309,9 +324,8 @@ async function answersOfShop(t, env) {
 }
 
 test("an application that is told to check strictly answers in an external template as without the setting, and checks an inline template strictly", { timeout: 120_000 }, async (t) => {
-	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...settingOff } = process.env;
-	const without = await answersOfShop(t, settingOff);
-	const withSetting = await answersOfShop(t, scopeSetting);
+	const without = await answersOfShop(t, scopeOff);
+	const withSetting = await answersOfShop(t, settings());
 
 	assert.match(without.external.template[0].message, /'string' is not assignable to type 'number'/);
 	assert.deepEqual(withSetting.external, without.external);
@@ -324,9 +338,8 @@ test("an application that is told to check strictly answers in an external templ
 });
 
 test("under an application that stays on the root config, a template creates the projects it creates without the setting", { timeout: 120_000 }, async (t) => {
-	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ...settingOff } = process.env;
-	const without = await firstTemplate(t, angular22, { app: hostBindings }, { env: settingOff });
-	const withSetting = await firstTemplate(t, angular22, { app: hostBindings }, { env: scopeSetting });
+	const without = await firstTemplate(t, angular22, { app: hostBindings }, { env: scopeOff });
+	const withSetting = await firstTemplate(t, angular22, { app: hostBindings }, { env: settings() });
 
 	assert.deepEqual(withSetting, without);
 });
@@ -334,8 +347,8 @@ test("under an application that stays on the root config, a template creates the
 // ngserver publishes diagnostics only for open files, and publishes nothing when a file closes.
 // With the scope the editor must see the same for a component, whether or not the relay keeps it open in ngserver.
 for (const [mode, env] of [
-	["without the scope", process.env],
-	["with the scope", scopeSetting],
+	["without the scope", scopeOff],
+	["with the scope", settings()],
 ]) {
 	test(`${mode}, a component gets diagnostics only while the editor has it open`, { timeout: 120_000 }, async (t) => {
 		const { client, workspace, card } = openMonorepo(t, project, { root: {}, app: {} }, { env });
@@ -374,12 +387,10 @@ for (const [mode, env] of [
 
 // Opens the template of one application, adds a line to it, and asks about that line.
 // Returns the answer and the phases that the language service logged for its requests after the edit.
-async function editTemplate(t, dependencies, reuse) {
+async function editTemplate(t, dependencies, { reuse = true, scope = true } = {}) {
 	const workspace = buildMonorepo(dependencies, { root: { strictTemplates: true }, app: {} });
 	const log = join(workspace, "tsserver.log");
-	const { ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ...env } = process.env;
-	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
-	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "verbose"], { cwd: workspace, env });
+	const client = new Client(process.execPath, [launcher, workspace, workDir, "--logFile", log, "--logVerbosity", "verbose"], { cwd: workspace, env: settings({ reuse, scope }) });
 	t.after(() => {
 		client.kill();
 		rmSync(workspace, { recursive: true, force: true });
@@ -407,17 +418,20 @@ for (const [languageService, dependencies] of [
 	["22.3.2", () => project],
 	["21.2.6", () => angular21],
 ]) {
-	test(`under language service ${languageService}, an edit of a template is checked without a new analysis of the program`, { timeout: 120_000 }, async (t) => {
-		const { hover, version, phases } = await editTemplate(t, dependencies(), true);
+	for (const scope of [true, false]) {
+		const state = scope ? "" : " with template_project_scope off";
+		test(`under language service ${languageService}${state}, an edit of a template is checked without a new analysis of the program`, { timeout: 120_000 }, async (t) => {
+			const { hover, version, phases } = await editTemplate(t, dependencies(), { scope });
 
-		assert.equal(version, languageService);
-		assert.match(hover, /Card\.label: string/);
-		assert.ok(phases.includes("ResourceUpdate"));
-		assert.ok(!phases.includes("Analysis"));
-	});
+			assert.equal(version, languageService);
+			assert.match(hover, /Card\.label: string/);
+			assert.ok(phases.includes("ResourceUpdate"));
+			assert.ok(!phases.includes("Analysis"));
+		});
+	}
 
 	test(`under language service ${languageService} with template_edit_reuse off, an edit of a template makes the compiler analyze the program again`, { timeout: 120_000 }, async (t) => {
-		const { hover, version, phases } = await editTemplate(t, dependencies(), false);
+		const { hover, version, phases } = await editTemplate(t, dependencies(), { reuse: false });
 
 		assert.equal(version, languageService);
 		assert.match(hover, /Card\.label: string/);
@@ -430,9 +444,7 @@ for (const [languageService, dependencies] of [
 // A step is `{ template }` or `{ config }`, the text to put after the file's own. Returns for each step, once
 // ngserver is idle, the diagnostics of the three files and the hover and the completion list at `probe` in the template.
 async function editAppTemplate(t, reuse, start, steps, probe) {
-	const { ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ...env } = process.env;
-	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
-	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project, env });
+	const client = new Client(process.execPath, [launcher, project, workDir], { cwd: project, env: settings({ reuse }) });
 	t.after(() => client.kill());
 	const files = { component: join(project, "src/app/app.ts"), config: join(project, "src/app/app.config.ts"), template: join(project, "src/app/app.html") };
 	const source = { config: readFileSync(files.config, "utf8"), template: readFileSync(files.template, "utf8") };

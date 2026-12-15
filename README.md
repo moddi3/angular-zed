@@ -108,21 +108,40 @@ The change is on by default. To turn it off, set `template_edit_reuse` to `false
 
 ## Template project scope
 
-In some monorepos a `tsconfig.json` at the root has no `files` and no `include`, so it covers every template in the repository. `ngserver` then serves each external template from one TypeScript program that holds the whole repository. Set `template_project_scope` to serve a template from the project of its component. Then run `editor: restart language server`.
+In some monorepos a `tsconfig.json` at the root has no `files` and no `include`, so it covers every template in the repository. On its own, `ngserver` serves each external template from one TypeScript program that holds the whole repository. The extension serves a template from the project of its component. The template gets a smaller program and the Angular options of its own application or library.
+
+In such a monorepo the first template opens sooner, and an edit costs less, because the program is smaller. In a generated workspace of two applications and two libraries, the program that served an application template went from 5,807 files to 3,252. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template and used 26% to 32% less memory. In a large Angular 22 Nx workspace, a typed word in a template cost `ngserver` 6.78 billion instructions, down from 18.28 billion.
+
+The scope has a cost. Each further application or library with its own config loads its own program. A session across several applications uses more memory and more total work than the one root program did. The first template of each further application waits for its program.
+
+A template whose file name differs from the name of its component, such as `card.html` for `card.component.ts`, gets no scope. It loads the root program next to the programs of the applications. In one run on a generated monorepo, such a template waited 14.5 s for its first diagnostics with the setting on and 2.7 s with it off.
+
+A test client opened a template in each of four projects of that large workspace, one after another. The projects were three applications and one library. Each row gives the wait for the diagnostics of the template and the memory footprint of `ngserver` after the open. Each number is the median of 4 runs.
+
+| Opened | Wait, setting off | Wait, setting on | Memory, setting off | Memory, setting on |
+| --- | --- | --- | --- | --- |
+| A template of application 1 | 30.3 s | 19.3 s | 2,046 MB | 1,415 MB |
+| Then a template of application 2 | 2.8 s | 17.5 s | 2,110 MB | 2,397 MB |
+| Then a template of application 3 | 7.0 s | 6.9 s | 2,434 MB | 2,802 MB |
+| Then a template of a library | 2.5 s | 6.1 s | 2,490 MB | 2,852 MB |
+
+The config of application 3 includes its templates, so that config serves them on both sides. After the four opens `ngserver` had done 24% more work with the setting on. It had retired 273.4 billion instructions, and 219.8 billion with the setting off.
+
+In a monorepo whose root `tsconfig.json` has `"files": []` or includes no template, the setting changes no answer. `ngserver` already serves each template from the project of its component there, as it does in an `ng new` project.
+
+The setting is on by default. To turn it off, set `template_project_scope` to `false`. Then run `editor: restart language server`.
 
 ```json
 {
   "lsp": {
     "angular-language-server": {
       "settings": {
-        "template_project_scope": true
+        "template_project_scope": false
       }
     }
   }
 }
 ```
-
-The setting is off by default. With it on, a template gets a smaller program and the Angular options of its own application or library. In a generated workspace of two applications and two libraries, the program that served an application template went from 5,807 files to 3,252. In two Nx workspaces `ngserver` then did 28% to 32% less work to open a template and used 26% to 32% less memory.
 
 The setting does nothing for a template in these cases:
 
@@ -147,8 +166,6 @@ In one large Angular 22 workspace, the 111 component files of such an applicatio
 In the TypeScript files of such an application, rename then works through the Angular language server, and find-references also lists the uses inside `@if`, `@for`, and `<ng-template>`. The external templates of the application already have both.
 
 In every other case an application that turns the check off keeps its templates on the root config. To scope such an application too, add `--forceStrictTemplates` to `ngserver_arguments`. The flag turns `strictTemplates` on for every project that the server loads. Your templates then show strict errors in Zed that your build does not report.
-
-The setting has a cost. Templates of two applications load one program for each application.
 
 A template that stays on the root config loads the same projects as with the setting off. The launcher first reads the `tsconfig.json` of the application and the configs that it extends and references. When they turn the check off, the launcher opens nothing more.
 

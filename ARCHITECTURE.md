@@ -352,7 +352,7 @@ The change costs memory. `ngserver` used 31 MB more at the median of the first d
 
 tsserver looks for the config of an opened file in every folder above the file. TypeScript 5.6 and later continue the search above a config that does not include the file. `ngserver` registers `.html` as an extra file extension ([`session.ts` L180-L189](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L180-L189)), so a config with no `files` and no `include` includes every template below it. Some monorepos keep such a config at the root. tsserver then builds one program for the whole repository, and `ngserver` serves the template from it. The template is also checked with the Angular options of the root config.
 
-The `template_project_scope` setting changes that. It is off by default. The extension passes the setting to the launcher in the environment variable `ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE`, so the setting is never an `ngserver` flag. With the setting on, the launcher changes two things.
+The `template_project_scope` setting changes that. It is on by default. When you set it to `false`, the extension passes `ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE=0` to the launcher, so the setting is never an `ngserver` flag. Unless the variable is `0`, the launcher changes two things.
 
 Its copy inside the `ngserver` process wraps `ProjectService.openClientFile` of the TypeScript that `ngserver` uses, and the launcher opens an IPC channel to that copy. The method has a fourth parameter, `projectRootPath`, which `ngserver` leaves out ([`session.ts` L629](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L629)). tsserver stops the config search at that folder ([`editorServices.ts` L2584-L2633](https://github.com/microsoft/TypeScript/blob/v6.0.3/src/server/editorServices.ts#L2584-L2633)). For a template whose component is open, the wrapper passes the nearest folder that has a `tsconfig.json`. tsserver then finds no config for the template, and `ngserver` uses the project of the `.ts` file with the same name ([`session.ts` L582-L608](https://github.com/angular/angular/blob/133d1f35856cc55e8236a6af0dfea49f39d0238f/vscode-ng-language-service/server/src/session.ts#L582-L608)). That is the path an `ng new` project already takes.
 
@@ -529,6 +529,32 @@ With the setting on, `ngserver` did 28% to 32% less work for the open and 31% to
 The larger difference appears when a TypeScript file of the same application is open next to the template. With the setting off, tsserver holds two programs. The root program serves the template, and the program of the application serves the TypeScript file. A change of the TypeScript file updates both. In the Angular 22.2.7 workspace the client opened such a file after the template and changed it five times, in two runs for each side. With the setting off the file took 10.9 s and 16.5 s to open, because tsserver loaded the second program. With the setting on it took 1.4 s and 1.5 s. One change of the file cost 12.2 billion instructions with the setting off and 5.1 billion with it on, as the median of 10 changes.
 
 A template that stays on the root config takes the same work with the setting on. The figures come from the generated workspace of 1,800 components [above](#an-application-below-a-strict-root-config-keeps-the-strict-check), under a version of the launcher that kept the templates of one application on the root config. The open of one of them took 88.5 billion instructions with the setting off and 87.3 billion with it on, as the median of five alternating runs. The ranges were 84.2 to 89.5 and 85.4 to 88.4. The memory footprint at the first diagnostics was 1,030 MB with the setting off and 1,129 MB with it on.
+
+### The scope is on by default
+
+The scope is on by default because the first template opens sooner and every edit costs less. A session that opens templates of several projects pays for that. Both sides were measured in a large Angular 22 Nx workspace whose root config includes every template.
+
+A test client opened a template in each of four projects, one after another. The projects were three applications and one library. The config of application 3 has no `files` and no `include`, so that config serves the templates of application 3 with the setting off and on. Each number is the median of 4 runs, and the two sides alternated run by run. The instructions are cumulative. Each cell gives the billions that the `ngserver` process had retired after that open. The memory is the footprint of the process after each open. The time is the wait for the diagnostics of the opened template.
+
+| Opened | Instructions, setting off | Instructions, setting on | Memory, setting off | Memory, setting on | Time to diagnostics, setting off | Time to diagnostics, setting on |
+|---|---|---|---|---|---|---|
+| A template of application 1 | 155.2 | 107.3 | 2,046 MB | 1,415 MB | 30.3 s | 19.3 s |
+| Then a template of application 2 | 169.5 | 202.3 | 2,110 MB | 2,397 MB | 2.8 s | 17.5 s |
+| Then a template of application 3 | 206.7 | 239.4 | 2,434 MB | 2,802 MB | 7.0 s | 6.9 s |
+| Then a template of a library | 219.8 | 273.4 | 2,490 MB | 2,852 MB | 2.5 s | 6.1 s |
+
+With the setting on, the first template had its diagnostics 11.0 s sooner, after 31% less work, and `ngserver` used 631 MB less memory.
+
+Each further application or library with its own config then loads its own program. With the setting off, the root program already held application 2, and its template had diagnostics after 2.8 s. With the setting on, that template waited 17.5 s for the program of application 2. The template of the library waited 6.1 s where it had waited 2.5 s. After the four opens `ngserver` had done 24% more work with the setting on. It had retired 273.4 billion instructions, and 219.8 billion with the setting off. It used 362 MB more memory.
+
+An edit costs less in each of those programs. The numbers below come from the same workspace, with `template_edit_reuse` on for both sides. Each is the median of 5 alternating runs, in billions of instructions.
+
+- A typed word in a template of application 1 took 18.28 with the setting off and 6.78 with it on. The difference comes from the smaller program, which also lets the kept compiler of `template_edit_reuse` work.
+- In a template of application 2, the open took 147.9 with the setting off and 107.2 with it on. An edit took 8.02 and 2.62, and a completion list took 15.2 and 8.3. The memory at the first diagnostics was 2,041 MB and 1,437 MB.
+
+The setting changes no answer in a monorepo whose root `tsconfig.json` has `"files": []` or includes no template. tsserver finds no config for a template there, with the setting off and on, and `ngserver` serves the template from the project of its component. An `ng new` project takes the same path. A test opens a template of such a project with the setting on and off and compares the diagnostics, a definition, and a hover.
+
+The open still differs there. With the setting off, tsserver first builds an inferred project for the template. With the setting on, the component is open before the template. The template then already belongs to the project of the component, and tsserver builds no inferred project. In an `ng new` 22 project the inferred project held 83 files. A test client opened a template of that project and then added a line to it 10 times, in 5 alternating runs for each side. The open cost `ngserver` a median of 15.5 billion instructions with the setting off and 12.3 billion with it on. The ranges were 15.4 to 15.7 and 12.2 to 12.3. One edit cost 0.63 billion with the setting off and 0.60 billion with it on, and those ranges overlap.
 
 ## One language server release serves every project
 
@@ -785,7 +811,8 @@ Each row gives the decision and its evidence.
 | One completion list for each typed word | adopt | the reused list equals a fresh list in 10,169 of 10,222 checked steps |
 | Node compile cache for `ngserver` | adopt | `initialize` answered in 211 ms with a warm cache and in 363 ms without |
 | `CompilerFactory.getOrCreate` keeps its compiler when only templates changed | adopt, with a setting that turns it off | on a program of 5,807 files an edit followed by a completion list took 141 ms, down from 221 ms. Every answer in 244 compared steps equals the answer without the change. `ngserver` uses 41 MB more memory |
-| Config search for a template stops at its project folder, and the relay keeps its component open | opt-in setting | an application template is served from a program of 3,252 files, down from 5,807. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template. An application that turns template checks off would lose hover inside blocks, so the launcher keeps its templates on the root config |
+| Config search for a template stops at its project folder, and the relay keeps its component open | adopt, with a setting that turns it off | an application template is served from a program of 3,252 files, down from 5,807. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template. An application that turns template checks off would lose hover inside blocks, so the launcher keeps its templates on the root config |
+| The scope of a template to its project is on by default | adopt | in a large Angular 22 Nx workspace the first template had diagnostics after 19.3 s, down from 30.3 s, and a typed word cost 6.78 billion instructions, down from 18.28. After templates of three applications and a library, `ngserver` had retired 273.4 billion instructions, up from 219.8, and used 2,852 MB, up from 2,490 |
 | `--useClientSideFileWatcher` | reject | on macOS it saved 1.2% to 1.5% of the work to open a template in two Nx workspaces. `ngserver` would then miss any change on disk that Zed does not report |
 | `--includeCompletionsForModuleExports false` by default | reject | it cut a completion from 1,649 ms to 1,071 ms, and it removes the quick fix that imports a component. The `ngserver_arguments` setting passes the flags |
 | Custom requests as code actions | defer | the relay does not offer them yet |
