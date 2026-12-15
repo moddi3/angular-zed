@@ -12,7 +12,7 @@ const LAUNCHER_SETTINGS: [(&str, &str, bool); 2] = [
     (
         "template_project_scope",
         "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE",
-        false,
+        true,
     ),
     (
         "template_edit_reuse",
@@ -167,11 +167,11 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_setting_reaches_the_launcher_as_a_variable() {
-        let settings = json!({ "template_project_scope": true, "ngserver_arguments": ["--logVerbosity", "verbose"] });
+    fn turning_template_project_scope_off_reaches_the_launcher_as_a_variable() {
+        let settings = json!({ "template_project_scope": false, "ngserver_arguments": ["--logVerbosity", "verbose"] });
         assert_eq!(
             launcher_env(Some(&settings)),
-            Ok(vec![variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "1")])
+            Ok(vec![variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "0")])
         );
         assert_eq!(
             server_flags(Some(&settings)),
@@ -187,10 +187,10 @@ mod tests {
         );
         assert_eq!(
             launcher_env(Some(
-                &json!({ "template_edit_reuse": false, "template_project_scope": true })
+                &json!({ "template_edit_reuse": false, "template_project_scope": false })
             )),
             Ok(vec![
-                variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "1"),
+                variable("ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE", "0"),
                 variable("ANGULAR_ZED_TEMPLATE_EDIT_REUSE", "0"),
             ])
         );
@@ -214,7 +214,7 @@ mod tests {
         );
         assert_eq!(
             launcher_env(Some(
-                &json!({ "template_project_scope": false, "template_edit_reuse": true })
+                &json!({ "template_project_scope": true, "template_edit_reuse": true })
             )),
             Ok(Vec::new())
         );

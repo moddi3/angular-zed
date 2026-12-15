@@ -46,7 +46,7 @@ async function start(
 		writeFileSync(join(project, "node_modules/@angular/language-service/index.js"), "");
 	}
 	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inherited, ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ...env } = process.env;
-	if (setting) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "1";
+	if (!setting) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "0";
 	if (lateDiagnostics) env.FAKE_HOLD_DIAGNOSTICS = "1";
 	const client = new Client(process.execPath, [launcher, project, workDir, ...args], { env: { ...env, FAKE_TYPESCRIPT: typescript } });
 	t.after(() => client.kill());
@@ -93,7 +93,7 @@ async function eventually(read, expected) {
 const component = 'export class Card {\n\tlabel = "card";\n}\n';
 const template = "<p>{{ label }}</p>\n";
 
-test("without the setting ngserver gets its flags and no channel, and a template is opened alone", options, async (t) => {
+test("with the setting off ngserver gets its flags and no channel, and a template is opened alone", options, async (t) => {
 	const editor = await start(t, { setting: false, args: ["--forceStrictTemplates"] });
 	editor.open("card.html", "html");
 
@@ -102,20 +102,20 @@ test("without the setting ngserver gets its flags and no channel, and a template
 		execArgv: ["--import", pathToFileURL(launcher).href],
 		argv: planLaunch(editor.project, workDir, ["--forceStrictTemplates"]).plan.ngserverArgs,
 		ipc: false,
-		env: [],
+		env: ["ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE"],
 	});
 	editor.close("card.html");
 	assert.deepEqual(await editor.closed(), ["card.html"]);
 });
 
-test("with the setting the launcher loads itself into ngserver and opens a channel to it", options, async (t) => {
+test("by default the launcher loads itself into ngserver and opens a channel to it", options, async (t) => {
 	const editor = await start(t);
 
 	assert.deepEqual(await editor.client.request("fake/process"), {
 		execArgv: ["--import", pathToFileURL(launcher).href],
 		argv: planLaunch(editor.project, workDir).plan.ngserverArgs,
 		ipc: true,
-		env: ["ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE"],
+		env: [],
 	});
 });
 

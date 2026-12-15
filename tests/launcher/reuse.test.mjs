@@ -23,7 +23,7 @@ let projects = 0;
 // `reuse` and `scope` are the `template_edit_reuse` and `template_project_scope` settings.
 // `bundle` installs a language service with that text as its bundle in the project, as release `version`.
 // `setup` describes the project that the stand-in compiles, as the fake ngserver documents it.
-async function start(t, { reuse = true, scope = false, bundle, version = "22.3.2", setup } = {}) {
+async function start(t, { reuse = true, scope = true, bundle, version = "22.3.2", setup } = {}) {
 	const project = join(scratch, `project-${projects++}`);
 	cpSync(join(fixtures, "scoped"), project, { recursive: true });
 	if (bundle !== undefined) {
@@ -35,7 +35,7 @@ async function start(t, { reuse = true, scope = false, bundle, version = "22.3.2
 	}
 	const { ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE: inheritedScope, ANGULAR_ZED_TEMPLATE_EDIT_REUSE: inheritedReuse, ...env } = process.env;
 	if (!reuse) env.ANGULAR_ZED_TEMPLATE_EDIT_REUSE = "0";
-	if (scope) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "1";
+	if (!scope) env.ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE = "0";
 	const client = new Client(process.execPath, [launcher, project, workDir], { env });
 	t.after(() => client.kill());
 	await client.initialize(project);
@@ -127,34 +127,28 @@ test("a program that did not change keeps the compiler", options, async (t) => {
 	assert.equal(await editor.bundleAsOnDisk(), false);
 });
 
-test("with template_edit_reuse off, ngserver starts as it does without the launcher and builds a compiler for each edit of a template", options, async (t) => {
-	const editor = await start(t, { reuse: false });
+test("with both settings off, ngserver starts as it does without the launcher and builds a compiler for each edit of a template", options, async (t) => {
+	const editor = await start(t, { reuse: false, scope: false });
 
 	assert.deepEqual(await editor.process(), {
 		execArgv: [],
 		argv: planLaunch(editor.project, workDir).plan.ngserverArgs,
 		ipc: false,
-		env: ["ANGULAR_ZED_TEMPLATE_EDIT_REUSE"],
+		env: ["ANGULAR_ZED_TEMPLATE_EDIT_REUSE", "ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE"],
 	});
 	assert.equal(await editor.bundleAsOnDisk(), true);
 	assert.deepEqual(await editor.built("template <p>one</p>", "template <p>two</p>"), [2, 3]);
 });
 
-test("with template_edit_reuse alone, the launcher loads itself into ngserver and opens no channel to it", options, async (t) => {
-	const editor = await start(t);
+test("with template_project_scope off, the launcher loads itself into ngserver, opens no channel to it, and keeps the compiler for an edit of a template", options, async (t) => {
+	const editor = await start(t, { scope: false });
 
 	assert.deepEqual(await editor.process(), {
 		execArgv: ["--import", pathToFileURL(launcher).href],
 		argv: planLaunch(editor.project, workDir).plan.ngserverArgs,
 		ipc: false,
-		env: [],
+		env: ["ANGULAR_ZED_TEMPLATE_PROJECT_SCOPE"],
 	});
-});
-
-test("with template_project_scope on as well, an edit of a template keeps the compiler", options, async (t) => {
-	const editor = await start(t, { scope: true });
-
-	assert.equal((await editor.process()).ipc, true);
 	assert.deepEqual(await editor.built("template <p>one</p>", "component", "template <p>two</p>"), [1, 2, 2]);
 });
 
