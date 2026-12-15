@@ -249,17 +249,25 @@ function onOnePath(a, b) {
 	return below(a, b) || below(b, a);
 }
 
-// Whether a config with these `fileSpecs` includes every template below a folder. It has no `files` and no `include`,
-// and no entry of its `exclude` is on one path with the folder. An entry without a wildcard excludes its path and
-// everything below it (`getSubPatternFromSpec` in src/compiler/utilities.ts), and a relative entry starts from
-// the folder of the config that sets it. TypeScript reads `\` in an entry as `/`. False for an entry with a wildcard,
-// which can match any template.
-function includesEveryTemplate(file, { files, include, exclude = [], excludeFrom }, folder) {
+// `outDir` and `declarationDir` of a config, each with the config that sets it.
+const outputDirs = (file, config) =>
+	alongExtends(file, config, (own, from) =>
+		Object.fromEntries(["outDir", "declarationDir"].filter((key) => typeof own.compilerOptions?.[key] === "string").map((key) => [key, { entry: own.compilerOptions[key], from }])),
+	);
+
+// Whether a config with these `fileSpecs` and `outputDirs` includes every template below a folder. It has no `files`
+// and no `include`, and no entry of its `exclude` is on one path with the folder. Without `exclude`, TypeScript
+// excludes `outDir` and `declarationDir` (`getConfigFileSpecs` in src/compiler/commandLineParser.ts), and they count
+// as its entries. An entry without a wildcard excludes its path and everything below it (`getSubPatternFromSpec`
+// in src/compiler/utilities.ts), and a relative entry starts from the folder of the config that sets it. TypeScript
+// reads `\` in an entry as `/`. False for an entry with a wildcard, which can match any template.
+function includesEveryTemplate(file, { files, include, exclude, excludeFrom }, outputs, folder) {
 	if (files !== undefined || include !== undefined) return false;
-	return exclude.every((entry) => {
+	const entries = exclude ? exclude.map((entry) => ({ entry, from: excludeFrom })) : Object.values(outputs);
+	return entries.every(({ entry, from }) => {
 		if (/[*?]/.test(entry)) return false;
 		const path = entry.replaceAll("\\", "/");
-		const excluded = path.startsWith(CONFIG_DIR) ? resolve(dirname(file), `.${path.slice(CONFIG_DIR.length)}`) : resolve(dirname(excludeFrom), path);
+		const excluded = path.startsWith(CONFIG_DIR) ? resolve(dirname(file), `.${path.slice(CONFIG_DIR.length)}`) : resolve(dirname(from), path);
 		return !onOnePath(excluded, folder);
 	});
 }
@@ -334,7 +342,7 @@ function strictConfigs(folder, { languageService, typescript, core }) {
 		}
 		const file = join(above, "tsconfig.json");
 		const config = readConfig(file);
-		if (!includesEveryTemplate(file, fileSpecs(file, config), folder)) return [];
+		if (!includesEveryTemplate(file, fileSpecs(file, config), outputDirs(file, config), folder)) return [];
 		const { strictTemplates } = angularOptions(file, config);
 		const coreAbove = findPackage("@angular/core", "@angular/core/package.json", above)?.version ?? core;
 		if (strictTemplates !== true && !(major === 22 && strictTemplates === undefined && parseInt(coreAbove, 10) >= 22)) return [];

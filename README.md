@@ -135,7 +135,7 @@ Angular 22 type-checks template bodies unless a config sets `"strictTemplates": 
 An application that turns the check off can sit below a root config that checks strictly. Zed then already shows the strict check in the external templates of that application, because the root config serves them. The launcher keeps that check and still serves the templates from the application. It tells the language server to check the projects of that one application strictly. Your files and your build stay as they are. The launcher does so only when your config files show all of these:
 
 - The root config checks strictly. In Angular 22 the root config must not set `"strictTemplates": false`. In Angular 21 and earlier it must set `"strictTemplates": true`.
-- The root config has no `files` and no `include`. Its `exclude` can name paths, as in `"exclude": ["dist", "node_modules"]`. No entry may contain `*` or `?`. No entry may name the folder of the application, a folder above that folder, or a path inside it.
+- The root config has no `files` and no `include`. Its `exclude` can name paths, as in `"exclude": ["dist", "node_modules"]`. No entry may contain `*` or `?`. No entry may name the folder of the application, a folder above that folder, or a path inside it. Without an `exclude`, the `outDir` and `declarationDir` of the root config count as its entries.
 - No config of the application includes a template. A config with `"files": []` or `"include": ["src/**/*.ts"]` includes none.
 - The application does not set `typeCheckHostBindings`. The strict check would report new errors in the host bindings of its TypeScript files.
 - The project uses TypeScript 5.6 or later.
@@ -154,7 +154,7 @@ A template that stays on the root config loads the same projects as with the set
 
 Sometimes the files do not settle the answer. One example is a config that extends a package, as in `"extends": "@acme/tsconfig/base.json"`. Another is an application on Angular 21 or earlier that sets no `strictTemplates` and gets the language service of Angular 22. When such an application stays on the root config, its first template loads the application's project once, before the root program. [ARCHITECTURE.md](ARCHITECTURE.md#a-template-that-loses-the-scope-loads-no-extra-project) lists every case.
 
-After you change `strictTemplates` or `fullTemplateTypeCheck` in a config, restart the language server. [ARCHITECTURE.md](ARCHITECTURE.md#a-setting-serves-a-template-from-the-project-of-its-component) describes how the scope works.
+After you change `strictTemplates` or `fullTemplateTypeCheck` in a config, or the `files`, `include`, or `exclude` of the root config, restart the language server. [ARCHITECTURE.md](ARCHITECTURE.md#a-setting-serves-a-template-from-the-project-of-its-component) describes how the scope works.
 
 ## Status
 
