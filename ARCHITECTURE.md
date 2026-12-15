@@ -369,7 +369,7 @@ Deleting a component can make the Angular plugin throw in `getExternalFiles`, wi
 
 Two notes on the scenarios themselves, which hold with the setting on and off. In scenario 13, `ngserver` did not report the unused import in the first step. In the second order of scenario 8, `ngserver` reported the name only after an edit of another TypeScript file.
 
-Tests run on a real `ngserver`. With language service 22.3.2 and 21.2.6 they edit a template and read the phases from the log. With the setting on, the requests after the edit name `ResourceUpdate` and not `Analysis`. With the setting off, they name `Analysis`. Two tests for each release put a file with a failed analysis into another application. An NgModule that provides a class from a file that does not exist leaves `ResourceUpdate` in the log. A component whose template does not exist leaves `Analysis`. Two more tests run scenario 8 with the setting on and off and compare every answer.
+Tests run on a real `ngserver`. With language service 22.3.2 and 21.2.6 they edit a template and read the phases from the log. With the setting on, the requests after the edit name `ResourceUpdate` and not `Analysis`. With the setting off, they name `Analysis`. Two tests for each release turn `template_project_scope` off and put a file with a failed analysis into another application. An NgModule that provides a class from a file that does not exist leaves `ResourceUpdate` in the log. A component whose template does not exist leaves `Analysis`. Two more tests run scenario 8 with the setting on and off and compare every answer.
 
 Not covered: the tests of Angular for its language service, Linux and Windows, and a run inside Zed.
 
@@ -403,7 +403,7 @@ The change costs memory. `ngserver` used 31 MB more at the median of the first d
 
 ### A failed analysis no longer turns the saving off
 
-The same workspace got the three files of [the second comparison](#every-answer-was-compared-with-the-answer-without-the-change), whose analysis fails without a diagnostic. They went into the application that the test client did not open. The two probes ran 8 times for each of three sides, in rotating order: the setting off, the setting on in the launcher that stopped for every failed analysis, and the setting on in the launcher that analyzes such a file again.
+The same workspace got the three files of [the second comparison](#every-answer-was-compared-with-the-answer-without-the-change), whose analysis fails without a diagnostic. They went into the application that the test client did not open, and `template_project_scope` was off, as above. The two probes ran 8 times for each of three sides, in rotating order: the setting off, the setting on in the launcher that stopped for every failed analysis, and the setting on in the launcher that analyzes such a file again.
 
 Each number is the median of the 8 runs, with their range, in billions of instructions.
 
