@@ -110,9 +110,11 @@ The change is on by default. To turn it off, set `template_edit_reuse` to `false
 
 In some monorepos a `tsconfig.json` at the root has no `files` and no `include`, so it covers every template in the repository. On its own, `ngserver` serves each external template from one TypeScript program that holds the whole repository. The extension serves a template from the project of its component. The template gets a smaller program and the Angular options of its own application or library.
 
-The first template opens sooner, and every edit costs less. In a generated workspace of two applications and two libraries, the program that served an application template went from 5,807 files to 3,252. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template and used 26% to 32% less memory. In a large Angular 22 Nx workspace, a typed word in a template cost `ngserver` 6.78 billion instructions, down from 18.28 billion.
+In such a monorepo the first template opens sooner, and an edit costs less, because the program is smaller. In a generated workspace of two applications and two libraries, the program that served an application template went from 5,807 files to 3,252. In two Nx workspaces `ngserver` did 28% to 32% less work to open a template and used 26% to 32% less memory. In a large Angular 22 Nx workspace, a typed word in a template cost `ngserver` 6.78 billion instructions, down from 18.28 billion.
 
 The scope has a cost. Each further application or library with its own config loads its own program. A session across several applications uses more memory and more total work than the one root program did. The first template of each further application waits for its program.
+
+A template whose file name differs from the name of its component, such as `card.html` for `card.component.ts`, gets no scope. It loads the root program next to the programs of the applications. In one run on a generated monorepo, such a template waited 14.5 s for its first diagnostics with the setting on and 2.7 s with it off.
 
 A test client opened a template in each of four projects of that large workspace, one after another. The projects were three applications and one library. Each row gives the wait for the diagnostics of the template and the memory footprint of `ngserver` after the open. Each number is the median of 4 runs.
 
