@@ -262,6 +262,7 @@ The wrapper changes a bundle only when all of these hold:
 - The bundle holds each of 18 other texts, one for each name of the compiler that the function reads or writes. An example is `this.compilation.templateTypeChecker.invalidateClass(clazz);`.
 - The bundle names its `PerfPhase` and its `TraitState` in the two lines where the wrapper reads those names.
 - A bundle that reports the diagnostic for deferred imports also holds `analysis.rawDeferredImports`, the name by which step 7 finds such a component.
+- The bundle holds `recordDependencyAnalysisFailure(` at most 5 times. Each release in the table holds it exactly 5 times: the method and the four callers that [the section on a failed analysis](#a-file-whose-analysis-failed-is-analyzed-again) lists. A sixth would be a caller that nobody checked.
 
 Node loads every other file, and every other bundle, as it does without the wrapper. The table lists the releases that were checked. It has the latest patch release of each major release:
 

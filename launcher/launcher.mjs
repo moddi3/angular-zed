@@ -628,9 +628,21 @@ function nameBefore(bundle, text) {
 const DEFERRED_IMPORTS_DIAGNOSTIC = "getNonRemovableDeferredImports(";
 const DEFERRED_IMPORTS_OF_ANALYSIS = "analysis.rawDeferredImports";
 
+// `recordDependencyAnalysisFailure` marks the analysis of a file as failed, and the fast path analyzes such a file again.
+// Each release from 17.0.0 to 22.3.3 holds the method and the four callers that ARCHITECTURE.md lists, 5 texts in all.
+// A bundle with another caller loads as it is.
+const FAILURE_MARK = "recordDependencyAnalysisFailure(";
+const FAILURE_MARKS = 5;
+
+function occurrences(bundle, text) {
+	let count = 0;
+	for (let at = bundle.indexOf(text); at >= 0; at = bundle.indexOf(text, at + 1)) count++;
+	return count;
+}
+
 // The text of a language service bundle with the fast path in `getOrCreate`.
-// Undefined for a release other than 17 to 22, for a bundle that does not hold the test exactly once or lacks
-// a name that the fast path uses, and when anything cannot be read. The answers of releases 15 and 16 were not
+// Undefined for a release other than 17 to 22, for a bundle that does not hold the test exactly once, lacks
+// a name that the fast path uses, or marks a failed analysis in more places, and when anything cannot be read. The answers of releases 15 and 16 were not
 // compared with and without the fast path, so they load as they are.
 //
 // `LanguageServiceAdapter.readResource` (packages/language-service/src/adapters.ts) adds every template it reads
@@ -647,6 +659,7 @@ function withFastPath(bundleFile) {
 		const at = bundle.indexOf(SAME_PROGRAM);
 		if (at < 0 || at !== bundle.lastIndexOf(SAME_PROGRAM) || !BUNDLE_NAMES.every((name) => bundle.includes(name))) return undefined;
 		if (bundle.includes(DEFERRED_IMPORTS_DIAGNOSTIC) && !bundle.includes(DEFERRED_IMPORTS_OF_ANALYSIS)) return undefined;
+		if (occurrences(bundle, FAILURE_MARK) > FAILURE_MARKS) return undefined;
 		const phase = nameBefore(bundle, AFTER_PERF_PHASE);
 		const state = nameBefore(bundle, AFTER_TRAIT_STATE);
 		if (phase === undefined || state === undefined) return undefined;

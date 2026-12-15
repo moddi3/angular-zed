@@ -180,6 +180,7 @@ for (const [title, bundle, version] of [
 	["names the state of a resolved trait in another way", standIn.replace("trait.state !== TraitState.Resolved", "trait.state !== 2")],
 	["does not invalidate the type check of a class", standIn.replace("this.compilation.templateTypeChecker.invalidateClass(clazz);", "this.compilation.templateTypeChecker.invalidate(clazz);")],
 	["reports deferred imports and names them in another way", `${standIn}\nfunction other(tracker) {\n\treturn tracker.getNonRemovableDeferredImports();\n}\n`],
+	["marks a failed analysis in more places than the releases", `${standIn}\nfunction other(graph, file) {\n\tgraph.recordDependencyAnalysisFailure(file);\n\tgraph.recordDependencyAnalysisFailure(file);\n}\n`],
 	["is of a release before 17", standIn, "16.2.12"],
 	["is of a release after 22", standIn, "23.0.0"],
 ]) {
